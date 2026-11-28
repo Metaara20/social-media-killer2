@@ -1,0 +1,94 @@
+import { useEffect, useState } from "react";
+import { HomeView } from "./views/Home";
+import { TrainView } from "./views/Train";
+import { StatsView } from "./views/Stats";
+import { SettingsView } from "./views/Settings";
+import { balanceOf, useApp } from "./lib/store";
+
+type Tab = "home" | "train" | "stats" | "settings";
+
+interface InstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+}
+
+const TABS: { id: Tab; label: string; path: string }[] = [
+  { id: "home", label: "Time", path: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
+  { id: "train", label: "Train", path: "M4 14h2V10H4v4Zm14 0h2V10h-2v4ZM6 12h12M2 12h2m16 0h2" },
+  { id: "stats", label: "Stats", path: "M5 19V10m7 9V5m7 14v-6" },
+  { id: "settings", label: "You", path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM4 16v-2m16-4v-2M6.5 8.5 5 7m13 10-1.5-1.5" },
+];
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>("home");
+  const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
+  const state = useApp();
+  const balance = balanceOf(state);
+
+  useEffect(() => {
+    const onPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallEvent(event as InstallPromptEvent);
+    };
+    const onInstalled = () => setInstallEvent(null);
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+      window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  const install = async () => {
+    if (!installEvent) return;
+    await installEvent.prompt();
+    setInstallEvent(null);
+  };
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true" />
+          <span>
+            Social Media
+            <br />
+            Killer
+          </span>
+        </div>
+        <div className="top-status">
+          <span className={`pill ${balance <= 0 ? "danger" : ""}`}>
+            {balance > 0 ? `${balance} min left` : "locked"}
+          </span>
+          {installEvent && (
+            <button className="install-btn" onClick={install}>
+              Get app
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="main">
+        {tab === "home" && <HomeView onTrain={() => setTab("train")} />}
+        {tab === "train" && <TrainView />}
+        {tab === "stats" && <StatsView />}
+        {tab === "settings" && <SettingsView onInstall={installEvent ? install : undefined} />}
+      </main>
+
+      <nav className="nav">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            className={`nav-btn ${tab === item.id ? "active" : ""}`}
+            onClick={() => setTab(item.id)}
+            aria-current={tab === item.id ? "page" : undefined}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <path d={item.path} />
+            </svg>
+            {item.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}

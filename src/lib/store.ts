@@ -1,0 +1,258 @@
+import { useSyncExternalStore } from "react";
+import type { ActivityId, AppState, DayRecord, Settings } from "./types";
+
+const STORAGE_KEY = "social-media-killer/v2";
+
+export const DEFAULT_SETTINGS: Settings = {
+  budget: 60,
+  perRep: { pushup: 5, squat: 3, pullup: 5 },
+  maxDebt: 90,
+};
+
+const emptyReps = (): Record<ActivityId, number> => ({ pushup: 0, squat: 0, pullup: 0 });
+
+export function emptyDay(date: string, budget: number): DayRecord {
+  return { date, budget, earned: 0, used: 0, borrowed: 0, reps: emptyReps(), sessions: 0 };
+}
+
+export function dayKey(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = `${d.getMonth() + 1}`.padStart(2, "0");
+  const day = `${d.getDate()}`.padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function daysAgo(n: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return dayKey(d);
+}
+
+function defaultState(): AppState {
+  return {
+    v: 2,
+    settings: { ...DEFAULT_SETTINGS, perRep: { ...DEFAULT_SETTINGS.perRep } },
+    days: {},
+    session: null,
+  };
+}
+
+const clampNum = (value: unknown, fallback: number, min: number, max: number): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+
+function load(): AppState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultState();
+    const parsed = JSON.parse(raw) as Partial<AppState> | null;
+    if (!parsed || typeof parsed !== "object") return defaultState();
+    const base = defaultState();
+    const days: Record<string, DayRecord> = {};
+    for (const [key, value] of Object.entries(parsed.days ?? {})) {
+      if (!value || typeof value !== "object") continue;
+      const reps = value.reps ?? emptyReps();
+      days[key] = {
+        date: key,
+        budget: clampNum(value.budget, base.settings.budget, 0, 1440),
+        earned: clampNum(value.earned, 0, 0, 100000),
+        used: clampNum(value.used, 0, 0, 100000),
+        borrowed: clampNum(value.borrowed, 0, 0, 100000),
+        reps: {
+          pushup: clampNum(reps.pushup, 0, 0, 100000),
+          squat: clampNum(reps.squat, 0, 0, 100000),
+          pullup: clampNum(reps.pullup, 0, 0, 100000),
+        },
+        sessions: clampNum(value.sessions, 0, 0, 100000),
+      };
+    }
+    const settings = parsed.settings ?? base.settings;
+    return {
+      v: 2,
+      settings: {
+        budget: clampNum(settings.budget, base.settings.budget, 5, 1440),
+        maxDebt: clampNum(settings.maxDebt, base.settings.maxDebt, 0, 600),
+        perRep: {
+          pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
+          squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
+          pullup: clampNum(settings.perRep?.pullup, base.settings.perRep.pullup, 1, 30),
+        },
+      },
+      days,
+      session:
+        parsed.session && typeof parsed.session.endsAt === "number" && parsed.session.endsAt > 0
+          ? {
+              startedAt: clampNum(parsed.session.startedAt, Date.now(), 0, Number.MAX_SAFE_INTEGER),
+              endsAt: parsed.session.endsAt,
+              minutes: clampNum(parsed.session.minutes, 1, 1, 1440),
+            }
+          : null,
+    };
+  } catch {
+    return defaultState();
+  }
+}
+
+let state: AppState = load();
+const listeners = new Set<() => void>();
+
+function persist(): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    /* private mode / quota: the app still works for this session */
+  }
+}
+
+function commit(next: AppState): void {
+  state = next;
+  persist();
+  listeners.forEach((l) => l());
+}
+
+export function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getState(): AppState {
+  return state;
+}
+
+export function useApp(): AppState {
+  return useSyncExternalStore(subscribe, getState, getState);
+}
+
+/** A writable copy of state, with today's record guaranteed to exist. */
+function withToday(): AppState {
+  const copy: AppState = structuredClone(state);
+  const key = dayKey();
+  if (!copy.days[key]) copy.days[key] = emptyDay(key, copy.settings.budget);
+  return copy;
+}
+
+export function todayOf(s: AppState): DayRecord {
+  const key = dayKey();
+  return s.days[key] ?? emptyDay(key, s.settings.budget);
+}
+
+/**
+ * Whatever is left of the last day you used the app. Positive = bonus minutes,
+ * negative = debt that has to be worked off before you scroll again.
+ */
+export function carryOf(s: AppState): number {
+  const today = dayKey();
+  const previousKeys = Object.keys(s.days)
+    .filter((key) => key < today)
+    .sort();
+  const previous = previousKeys[previousKeys.length - 1];
+  if (!previous) return 0;
+  const day = s.days[previous];
+  const leftover = day.budget + day.earned - day.used;
+  return Math.max(-s.settings.maxDebt, Math.min(s.settings.budget, leftover));
+}
+
+/** Minutes available right now. Negative means you owe minutes. */
+export function balanceOf(s: AppState): number {
+  const day = todayOf(s);
+  return day.budget + day.earned - day.used + carryOf(s);
+}
+
+export function debtOf(s: AppState): number {
+  return Math.max(0, -balanceOf(s));
+}
+
+/** Book reps and credit the minutes they are worth. Negative adds undo. */
+export function addReps(activity: ActivityId, reps: number): void {
+  const rate = state.settings.perRep[activity];
+  const next = withToday();
+  const day = next.days[dayKey()];
+  if (reps > 0) {
+    day.reps[activity] += reps;
+    day.earned += reps * rate;
+  } else if (reps < 0) {
+    const undo = Math.min(day.reps[activity], -reps);
+    if (undo <= 0) return;
+    day.reps[activity] -= undo;
+    day.earned = Math.max(0, day.earned - undo * rate);
+  }
+  commit(next);
+}
+
+export type StartResult = "ok" | "not-enough" | "debt-limit" | "invalid";
+
+/**
+ * Reserve minutes for a scrolling session. `borrow` lets the balance go
+ * negative (up to the debt limit) and carries that debt into tomorrow.
+ */
+export function startSession(minutes: number, options: { borrow?: boolean } = {}): StartResult {
+  const requested = Math.round(minutes);
+  if (!Number.isFinite(requested) || requested <= 0) return "invalid";
+  const balance = balanceOf(state);
+  const next = withToday();
+  const day = next.days[dayKey()];
+
+  if (options.borrow) {
+    if (balance - requested < -next.settings.maxDebt) return "debt-limit";
+    day.borrowed += Math.max(0, Math.min(requested, requested - Math.max(0, balance)));
+  } else if (requested > balance) {
+    return "not-enough";
+  }
+
+  const now = Date.now();
+  day.used += requested;
+  day.sessions += 1;
+  next.session = { startedAt: now, endsAt: now + requested * 60_000, minutes: requested };
+  commit(next);
+  return "ok";
+}
+
+/** End the session early and give back the whole minutes you did not use. */
+export function stopSession(): void {
+  if (!state.session) return;
+  const next = withToday();
+  const day = next.days[dayKey()];
+  const left = Math.max(0, state.session.endsAt - Date.now());
+  const refund = Math.round(left / 60_000);
+  if (refund > 0) {
+    day.used = Math.max(0, day.used - refund);
+    day.borrowed = Math.max(0, day.borrowed - refund);
+  }
+  next.session = null;
+  commit(next);
+}
+
+export function clearSession(): void {
+  commit({ ...state, session: null });
+}
+
+export interface SettingsPatch {
+  budget?: number;
+  maxDebt?: number;
+  perRep?: Partial<Record<ActivityId, number>>;
+}
+
+export function updateSettings(patch: SettingsPatch): void {
+  const next = withToday();
+  next.settings = {
+    ...next.settings,
+    ...patch,
+    perRep: { ...next.settings.perRep, ...(patch.perRep ?? {}) },
+  };
+  // A budget change applies to the day in progress, not just tomorrow.
+  if (typeof patch.budget === "number") next.days[dayKey()].budget = next.settings.budget;
+  commit(next);
+}
+
+export function resetToday(): void {
+  const next = withToday();
+  const key = dayKey();
+  next.days[key] = emptyDay(key, next.settings.budget);
+  next.session = null;
+  commit(next);
+}
+
+export function eraseEverything(): void {
+  commit({ ...defaultState(), settings: state.settings });
+}
