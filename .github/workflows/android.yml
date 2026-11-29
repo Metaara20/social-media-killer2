@@ -26,7 +26,17 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - uses: android-actions/setup-android@v3
+      # The ubuntu runner ships the Android SDK at $ANDROID_HOME; only install
+      # it if a bare image ever shows up without one.
+      - name: Make sure the Android SDK is usable
+        run: |
+          if [ -z "$ANDROID_HOME" ] || [ ! -d "$ANDROID_HOME" ]; then
+            echo "No SDK on the runner, installing command line tools"
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq android-sdk
+          fi
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          echo "Using SDK at $ANDROID_HOME"
 
       - name: Copy the web build into the Android project
         run: bun x cap sync android
