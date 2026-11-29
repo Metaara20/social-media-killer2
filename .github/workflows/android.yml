@@ -61,7 +61,23 @@ jobs:
           APP_VERSION_NAME: "2.${{ github.run_number }}"
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle.log
+
+      # The Actions log needs a token to read; a release asset does not, so a
+      # failed build leaves its own explanation behind.
+      - name: Publish the build log
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tail -n 500 gradle.log > build-log.txt 2>/dev/null || echo "no gradle log" > build-log.txt
+          if gh release view build-log >/dev/null 2>&1; then
+            gh release upload build-log build-log.txt --clobber
+          else
+            gh release create build-log build-log.txt --prerelease --title "Build log" \
+              --notes "Tail of the most recent failing Android build."
+          fi
 
       # A plain .apk on a release page: the Actions artifact is a zip/tarball
       # wrapper and Android will not install it by tapping.
