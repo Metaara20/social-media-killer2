@@ -45,6 +45,14 @@ jobs:
       - name: Copy the web build into the Android project
         run: bun x cap sync android
 
+      # Java reads the keystore a little differently than OpenSSL wrote it, so
+      # fail here with a clear message instead of inside the Gradle build.
+      - name: Check the signing key
+        working-directory: android
+        run: |
+          PASS=$(sed -n 's/^storePassword=//p' keystore/keystore.properties)
+          keytool -list -keystore keystore/social-media-killer.p12 -storetype PKCS12 -storepass "$PASS" -alias socialmediakiller
+
       - name: Build debug APK
         working-directory: android
         env:
@@ -53,7 +61,7 @@ jobs:
           APP_VERSION_NAME: "2.${{ github.run_number }}"
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       # A plain .apk on a release page: the Actions artifact is a zip/tarball
       # wrapper and Android will not install it by tapping.
