@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DrawingUtils, PoseLandmarker } from "@mediapipe/tasks-vision";
-import { PROMPTS, RepCounter, getPoseLandmarker, readFrame, type Landmark } from "../lib/pose";
+import { PROMPTS, RepCounter, TIPS, getPoseLandmarker, readFrame, type Landmark } from "../lib/pose";
 import type { ActivityDef } from "../lib/types";
 
 interface Props {
@@ -41,7 +41,14 @@ export function CameraTrainer({ activity, onRep }: Props) {
   const [stage, setStage] = useState<Stage>("camera");
   const [waited, setWaited] = useState(false);
   const [error, setError] = useState("");
-  const [hud, setHud] = useState({ reps: 0, meter: null as number | null, hint: "", ok: false, prompt: PROMPTS[activity.id].start });
+  const [hud, setHud] = useState({
+    reps: 0,
+    meter: null as number | null,
+    hint: "",
+    ok: false,
+    angle: null as number | null,
+    prompt: PROMPTS[activity.id].start,
+  });
 
   useEffect(() => {
     repHandler.current = onRep;
@@ -138,6 +145,7 @@ export function CameraTrainer({ activity, onRep }: Props) {
               meter: output.meter,
               hint: output.hint,
               ok: output.ok,
+              angle: output.angle,
               prompt: output.ok ? counter.prompt() : output.hint,
             });
           }
@@ -184,11 +192,12 @@ export function CameraTrainer({ activity, onRep }: Props) {
         )}
         {status === "ready" && (
           <>
-            <div className="camera-prompt">{hud.ok ? hud.prompt : hud.hint || hud.prompt}</div>
+            <div className={`camera-prompt${hud.ok ? "" : " warn"}`}>{hud.ok ? hud.prompt : hud.hint || hud.prompt}</div>
             <div className="camera-reps">
               <span className="camera-reps-num">{hud.reps}</span>
               <span className="camera-reps-label">{activity.plural}</span>
             </div>
+            {hud.angle !== null && <div className="camera-angle-num">{hud.angle}°</div>}
             {hud.meter !== null && (
               <div className="camera-angle">
                 <span className="camera-angle-fill" style={{ width: `${hud.meter}%` }} />
@@ -197,7 +206,15 @@ export function CameraTrainer({ activity, onRep }: Props) {
           </>
         )}
       </div>
-      <p className="hint-line">{activity.frameHint}</p>
+      {hud.reps === 0 ? (
+        <ol className="camera-tips">
+          {TIPS[activity.id].map((tip) => (
+            <li key={tip}>{tip}</li>
+          ))}
+        </ol>
+      ) : (
+        <p className="hint-line">{activity.frameHint}</p>
+      )}
     </section>
   );
 }

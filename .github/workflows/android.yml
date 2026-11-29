@@ -47,6 +47,10 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
+        env:
+          # Bumped per build so the new APK is a real update, not a downgrade.
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: "2.${{ github.run_number }}"
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon

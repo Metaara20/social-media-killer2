@@ -47,7 +47,9 @@ The guard watches only the apps you put into a group under **Apps & limits** in 
 
 **Cost:** nothing. GitHub Actions is free for public repositories, and the app needs no server, no account and no paid service.
 
-**Note:** the APK is signed with a throwaway debug key, so if a later build refuses to install over the old one, uninstall the app first. Your ledger lives in the app's storage, so uninstalling also erases it.
+**Updates install over the old app.** Every build is signed with the same key, `android/keystore/social-media-killer.p12` (settings in `android/keystore/keystore.properties`). Download the new APK, tap it, and Android replaces the app while keeping your training data.
+
+The key sits in the repo on purpose: there is no Play Store account and no server behind this app, so it only has to stay the same, not stay secret. The builds before this change used a throwaway key per CI run — coming from one of those needs a single uninstall (which erases the ledger) before updates work normally.
 
 ## Run it
 
@@ -75,9 +77,11 @@ bun run preview   # serve the built app locally
 
 `@mediapipe/tasks-vision` runs a pose model (`public/models/pose_landmarker_lite.task`) directly on the device — no video ever leaves the phone. The counter reads joint angles, smooths them, and counts a rep each time the joint goes from extended to bent and back:
 
-- push-ups: elbow angle, with a check that the torso is horizontal,
-- squats: knee angle, with a check that the torso is upright,
-- pull-ups: elbow angle, with a check that the torso is vertical.
+- push-ups: elbow angle (bottom around 100°, top around 145°),
+- squats: knee angle (bottom around 105°, top around 158°),
+- pull-ups: elbow angle (bottom around 90°, top around 148°).
+
+A rep only counts when the joint reaches the bottom, stays there for at least 300 ms and then clearly extends again, and no two reps can land within 700 ms of each other. The gap between the two thresholds is wide on purpose: a joint hovering at the edge of one threshold — the usual cause of phantom reps — cannot complete a cycle. If the pose gets lost for about a second the half-finished rep is dropped. The HUD shows the live angle, and when something is missing (hands, shoulders, feet, distance) it says what to fix instead of counting.
 
 If the camera cannot see you properly the HUD tells you what to fix. If the camera is unavailable there is a manual counter — the app never stops you training because of a browser quirk.
 
