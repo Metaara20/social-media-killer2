@@ -23,6 +23,29 @@ It now sits on your home screen with its own icon, opens full-screen without bro
 
 The build uses a relative base path, so any repo name works without editing anything.
 
+## The Android app (real blocking)
+
+The website can time you, but no website can cover TikTok. The Android build is the same React app wrapped in Capacitor, plus a native guard that reads Android's usage stats, covers the blocked apps when your minutes are gone and puts a breathing pause over them every N minutes.
+
+**Get the APK** (no Android Studio needed):
+
+1. Open the repo's **Actions** tab → **Build Android APK** → the newest green run.
+2. Download the artifact **social-media-killer-apk** at the bottom of the run page and unzip it.
+3. Copy `app-debug.apk` to the phone (cable, Drive, whatever) and open it. Android asks once for permission to install apps from that source.
+
+**Set it up once:**
+
+1. Open the app → **You → Android guard**.
+2. **Usage access** → find *Social Media Killer* in the list → allow. This is what measures TikTok time.
+3. **Draw over apps** → allow. This is what covers the screen when the time is up.
+4. **Start guard**. A low-priority notification stays while it runs — that is Android keeping the service alive.
+
+The guard watches TikTok, Instagram and YouTube (`GUARDED_PACKAGES` in `src/lib/guard.ts`). "Borrow 15 min" on the lock screen is written back into the ledger as debt the next time you open the app.
+
+**Cost:** nothing. GitHub Actions is free for public repositories, and the app needs no server, no account and no paid service.
+
+**Note:** the APK is signed with a throwaway debug key, so if a later build refuses to install over the old one, uninstall the app first. Your ledger lives in the app's storage, so uninstalling also erases it.
+
 ## Run it
 
 ```bash
