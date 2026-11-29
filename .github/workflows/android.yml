@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -47,9 +50,27 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      # A plain .apk on a release page: the Actions artifact is a zip/tarball
+      # wrapper and Android will not install it by tapping.
+      - name: Copy the APK under a readable name
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk social-media-killer.apk
+
+      - name: Publish the APK as a direct download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk social-media-killer.apk --clobber
+          else
+            gh release create latest-apk social-media-killer.apk \
+              --latest \
+              --title "Social Media Killer APK" \
+              --notes "Newest debug APK. Download the .apk on the phone and open it: Android asks once for permission to install apps from this source."
+          fi
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: social-media-killer-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: social-media-killer.apk
           retention-days: 30

@@ -27,11 +27,12 @@ The build uses a relative base path, so any repo name works without editing anyt
 
 The website can time you, but no website can cover TikTok. The Android build is the same React app wrapped in Capacitor, plus a native guard that reads Android's usage stats, covers the blocked apps when your minutes are gone and puts a breathing pause over them every N minutes.
 
-**Get the APK** (no Android Studio needed):
+**Get the APK** (no Android Studio, no Play Store):
 
-1. Open the repo's **Actions** tab → **Build Android APK** → the newest green run.
-2. Download the artifact **social-media-killer-apk** at the bottom of the run page and unzip it.
-3. Copy `app-debug.apk` to the phone (cable, Drive, whatever) and open it. Android asks once for permission to install apps from that source.
+1. On the phone, open **Releases** (or directly `https://github.com/<you>/social-media-killer/releases/latest/download/social-media-killer.apk`).
+2. Download `social-media-killer.apk` and open it from the downloads list. Android asks once for permission to install apps from this source.
+
+The **Build Android APK** workflow on the **Actions** tab also keeps a copy, but that artifact is a zip/tarball wrapper — tapping it on the phone does nothing. Take the `.apk` from the release page.
 
 **Set it up once:**
 
