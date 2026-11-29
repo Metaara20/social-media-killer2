@@ -248,6 +248,16 @@ export function updateSettings(patch: SettingsPatch): void {
   commit(next);
 }
 
+/** Debt taken on the Android lock screen ("Borrow 15 min"). */
+export function recordBorrowed(minutes: number): void {
+  if (!Number.isFinite(minutes) || minutes <= 0) return;
+  const next = withToday();
+  const day = next.days[dayKey()];
+  day.used += Math.round(minutes);
+  day.borrowed += Math.round(minutes);
+  commit(next);
+}
+
 export function resetToday(): void {
   const next = withToday();
   const key = dayKey();

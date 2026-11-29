@@ -4,7 +4,8 @@ import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { BreathBreak } from "./components/BreathBreak";
-import { balanceOf, useApp } from "./lib/store";
+import { balanceOf, recordBorrowed, useApp } from "./lib/store";
+import { configureGuard, guardStatus, isNativeApp, startGuard, takeBorrowedMinutes } from "./lib/guard";
 
 type Tab = "home" | "train" | "stats" | "settings";
 
@@ -44,6 +45,28 @@ export default function App() {
     await installEvent.prompt();
     setInstallEvent(null);
   };
+
+  // In the Android app the ledger drives the native guard: it is told how many
+  // minutes are left, and hands back anything borrowed on the lock screen.
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let cancelled = false;
+    void (async () => {
+      const borrowed = await takeBorrowedMinutes();
+      if (cancelled) return;
+      if (borrowed > 0) recordBorrowed(borrowed);
+
+      const session = state.session;
+      const sessionLeft = session ? Math.max(0, Math.ceil((session.endsAt - Date.now()) / 60_000)) : 0;
+      await configureGuard(balance + sessionLeft, state.settings.breakEvery);
+
+      const status = await guardStatus();
+      if (!cancelled && status.usageAccess && status.overlay) await startGuard();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [balance, state.session, state.settings.breakEvery]);
 
   return (
     <div className="app">

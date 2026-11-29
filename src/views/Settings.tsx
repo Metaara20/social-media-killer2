@@ -1,6 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { eraseEverything, resetToday, updateSettings, useApp } from "../lib/store";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
+import {
+  guardStatus,
+  isNativeApp,
+  openOverlaySettings,
+  openUsageSettings,
+  startGuard,
+  stopGuard,
+  type GuardStatus,
+} from "../lib/guard";
 
 function Range({
   label,
@@ -42,7 +51,23 @@ function Range({
 export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const state = useApp();
   const [confirmErase, setConfirmErase] = useState(false);
+  const [guard, setGuard] = useState<GuardStatus | null>(null);
   const { settings } = state;
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      void guardStatus().then((next) => {
+        if (alive) setGuard(next);
+      });
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   return (
     <div className="view">
@@ -112,6 +137,52 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
             On iPhone: open this page in Safari, tap Share, then <b>Add to Home Screen</b>. On Android: open the
             browser menu and tap <b>Install app</b>. It then launches full-screen with the camera.
           </p>
+        )}
+      </section>
+
+      <section className="card">
+        <span className="label">Android guard</span>
+        {!isNativeApp() ? (
+          <p className="note">
+            Blocking TikTok, Instagram and YouTube only works in the installed Android app. No website can cover
+            another app — install the APK from the <b>Build Android APK</b> run on GitHub, then set it up here.
+          </p>
+        ) : (
+          <>
+            <div className="rep-row">
+              <span>Usage access (screen time)</span>
+              <b>{guard?.usageAccess ? "allowed" : "missing"}</b>
+            </div>
+            <div className="rep-row">
+              <span>Draw over other apps</span>
+              <b>{guard?.overlay ? "allowed" : "missing"}</b>
+            </div>
+            <div className="rep-row">
+              <span>Guard running</span>
+              <b>{guard?.running ? "yes" : "no"}</b>
+            </div>
+            <div className="row-gap">
+              <button className="btn" onClick={() => void openUsageSettings()}>
+                Usage access
+              </button>
+              <button className="btn" onClick={() => void openOverlaySettings()}>
+                Draw over apps
+              </button>
+            </div>
+            {guard?.running ? (
+              <button className="btn ghost" onClick={() => void stopGuard().then(() => setGuard(null))}>
+                Stop guard
+              </button>
+            ) : (
+              <button className="btn primary" onClick={() => void startGuard()}>
+                Start guard
+              </button>
+            )}
+            <p className="tiny">
+              The guard watches TikTok, Instagram and YouTube, covers them when your minutes are gone, and pauses
+              the screen every {settings.breakEvery || "—"} minutes. Both permissions above are required.
+            </p>
+          </>
         )}
       </section>
 
