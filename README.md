@@ -29,8 +29,10 @@ The website can time you, but no website can cover TikTok. The Android build is 
 
 **Get the APK** (no Android Studio, no Play Store):
 
-1. On the phone, open **Releases** (or directly `https://github.com/<you>/social-media-killer/releases/latest/download/social-media-killer.apk`).
-2. Download `social-media-killer.apk` and open it from the downloads list. Android asks once for permission to install apps from this source.
+1. On the phone, open the app's own site with `/social-media-killer.apk` appended, e.g. `https://<you>.github.io/social-media-killer/social-media-killer.apk`.
+2. Tap the download and open the file from the downloads list. Android asks once for permission to install apps from this source.
+
+The same file also sits on the **Releases** page, but a direct link on the site is the reliable route: on GitHub the release page mixes the APK with the source archives, and the Actions artifact is a zip/tarball wrapper that Android cannot install.
 
 The **Build Android APK** workflow on the **Actions** tab also keeps a copy, but that artifact is a zip/tarball wrapper — tapping it on the phone does nothing. Take the `.apk` from the release page.
 

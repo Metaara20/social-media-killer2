@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   apk:
@@ -67,6 +68,13 @@ jobs:
               --title "Social Media Killer APK" \
               --notes "Newest debug APK. Download the .apk on the phone and open it: Android asks once for permission to install apps from this source."
           fi
+
+      # The Pages run for this same push started before the APK existed, so ask
+      # for one more deploy now that the site can carry the fresh APK.
+      - name: Redeploy the site with the fresh APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --ref main
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

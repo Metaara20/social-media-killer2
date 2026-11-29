@@ -24,6 +24,19 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: bun run build
+
+      # Serve the APK from the same origin as the app: one plain https link,
+      # no GitHub release page, no artifact archive in between.
+      - name: Put the newest APK on the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download latest-apk --pattern social-media-killer.apk --dir dist --clobber; then
+            ls -l dist/social-media-killer.apk
+          else
+            echo "No APK release yet, publishing the site without it"
+          fi
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
