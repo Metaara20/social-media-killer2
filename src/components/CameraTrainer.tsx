@@ -41,7 +41,7 @@ export function CameraTrainer({ activity, onRep }: Props) {
   const [stage, setStage] = useState<Stage>("camera");
   const [waited, setWaited] = useState(false);
   const [error, setError] = useState("");
-  const [hud, setHud] = useState({ reps: 0, angle: null as number | null, hint: "", ok: false, prompt: PROMPTS[activity.id].start });
+  const [hud, setHud] = useState({ reps: 0, meter: null as number | null, hint: "", ok: false, prompt: PROMPTS[activity.id].start });
 
   useEffect(() => {
     repHandler.current = onRep;
@@ -135,7 +135,7 @@ export function CameraTrainer({ activity, onRep }: Props) {
             lastHudAt = now;
             setHud({
               reps: output.reps,
-              angle: output.angle,
+              meter: output.meter,
               hint: output.hint,
               ok: output.ok,
               prompt: output.ok ? counter.prompt() : output.hint,
@@ -189,9 +189,9 @@ export function CameraTrainer({ activity, onRep }: Props) {
               <span className="camera-reps-num">{hud.reps}</span>
               <span className="camera-reps-label">{activity.plural}</span>
             </div>
-            {hud.angle !== null && (
+            {hud.meter !== null && (
               <div className="camera-angle">
-                <span className="camera-angle-fill" style={{ width: `${Math.min(100, Math.max(0, (hud.angle / 180) * 100))}%` }} />
+                <span className="camera-angle-fill" style={{ width: `${hud.meter}%` }} />
               </div>
             )}
           </>

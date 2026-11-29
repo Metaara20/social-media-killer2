@@ -3,6 +3,7 @@ import { HomeView } from "./views/Home";
 import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
+import { BreathBreak } from "./components/BreathBreak";
 import { balanceOf, useApp } from "./lib/store";
 
 type Tab = "home" | "train" | "stats" | "settings";
@@ -89,6 +90,8 @@ export default function App() {
           </button>
         ))}
       </nav>
+
+      <BreathBreak />
     </div>
   );
 }

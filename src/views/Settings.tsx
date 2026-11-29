@@ -116,6 +116,22 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
       </section>
 
       <section className="card">
+        <span className="label">Pauses</span>
+        <Range
+          label="Breathe reminder during a session"
+          value={settings.breakEvery}
+          min={0}
+          max={60}
+          step={5}
+          suffix={settings.breakEvery === 0 ? "off" : "min"}
+          onChange={(breakEvery) => updateSettings({ breakEvery })}
+        />
+        <p className="tiny">
+          Every so often a breathing pause covers the screen for a few seconds. Set it to 0 to switch it off.
+        </p>
+      </section>
+
+      <section className="card">
         <span className="label">Data</span>
         <p className="note">Everything is stored on this device only. Nothing is uploaded, ever.</p>
         <div className="row-gap">

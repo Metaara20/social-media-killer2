@@ -7,6 +7,7 @@ export const DEFAULT_SETTINGS: Settings = {
   budget: 60,
   perRep: { pushup: 5, squat: 3, pullup: 5 },
   maxDebt: 90,
+  breakEvery: 10,
 };
 
 const emptyReps = (): Record<ActivityId, number> => ({ pushup: 0, squat: 0, pullup: 0 });
@@ -71,6 +72,7 @@ function load(): AppState {
       settings: {
         budget: clampNum(settings.budget, base.settings.budget, 5, 1440),
         maxDebt: clampNum(settings.maxDebt, base.settings.maxDebt, 0, 600),
+        breakEvery: clampNum(settings.breakEvery, base.settings.breakEvery, 0, 60),
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -230,6 +232,7 @@ export function clearSession(): void {
 export interface SettingsPatch {
   budget?: number;
   maxDebt?: number;
+  breakEvery?: number;
   perRep?: Partial<Record<ActivityId, number>>;
 }
 

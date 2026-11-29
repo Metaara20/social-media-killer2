@@ -14,14 +14,14 @@ export const ACTIVITIES: ActivityDef[] = [
     label: "Push-ups",
     plural: "push-ups",
     emoji: "💪",
-    frameHint: "Phone on the floor, side-on. Head to hands in the shot.",
+    frameHint: "Phone on the floor in front of you, propped up. Stay facing it — no lying sideways needed.",
   },
   {
     id: "squat",
     label: "Squats",
     plural: "squats",
     emoji: "🦵",
-    frameHint: "Phone propped up, side-on, about 2 m away. Head to feet.",
+    frameHint: "Phone propped up in front of you, about 2 m away. Head to feet in the shot.",
   },
   {
     id: "pullup",
@@ -39,6 +39,8 @@ export interface Settings {
   perRep: Record<ActivityId, number>;
   /** How far into the negative (borrowed minutes) you may go. */
   maxDebt: number;
+  /** Breathe-reminder interval in minutes during a session. 0 = off. */
+  breakEvery: number;
 }
 
 export interface DayRecord {

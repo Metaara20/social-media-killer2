@@ -342,6 +342,59 @@ p {
   color: var(--lime);
 }
 
+/* ------------------------------------------------------- breath pause */
+
+.break-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  text-align: center;
+  background: rgba(8, 8, 10, 0.94);
+  backdrop-filter: blur(8px);
+}
+
+.break-ring {
+  width: 150px;
+  height: 150px;
+  margin: 0 auto 22px;
+  border-radius: 50%;
+  border: 2px solid var(--lime);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 60px rgba(200, 250, 75, 0.18);
+  transition: transform 3s ease-in-out;
+  transform: scale(0.82);
+}
+
+.break-ring.out {
+  transform: scale(1.12);
+}
+
+.break-ring.done {
+  transform: scale(1);
+}
+
+.break-count {
+  font-size: 34px;
+  font-weight: 700;
+  color: var(--lime);
+}
+
+.break-title {
+  font-size: 26px;
+  letter-spacing: -0.02em;
+  margin: 0 0 8px;
+}
+
+.break-sub {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 0 0 22px;
+}
+
 .nudge-close {
   margin-left: auto;
   flex: 0 0 auto;
