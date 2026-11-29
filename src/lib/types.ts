@@ -32,6 +32,19 @@ export const ACTIVITIES: ActivityDef[] = [
   },
 ];
 
+/**
+ * A set of apps that share one daily limit. The Android guard only covers
+ * apps that live in one of these groups.
+ */
+export interface AppGroup {
+  id: string;
+  name: string;
+  /** Minutes you get per day for the apps in this group. */
+  minutes: number;
+  /** Android package names, e.g. com.zhiliaoapp.musically. */
+  packages: string[];
+}
+
 export interface Settings {
   /** Minutes you get every day for free. */
   budget: number;
@@ -41,6 +54,8 @@ export interface Settings {
   maxDebt: number;
   /** Breathe-reminder interval in minutes during a session. 0 = off. */
   breakEvery: number;
+  /** Watched apps, grouped, each group with its own daily limit. */
+  groups: AppGroup[];
 }
 
 export interface DayRecord {

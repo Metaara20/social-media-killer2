@@ -4,7 +4,7 @@ import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { BreathBreak } from "./components/BreathBreak";
-import { balanceOf, recordBorrowed, useApp } from "./lib/store";
+import { balanceOf, recordBorrowed, todayOf, useApp } from "./lib/store";
 import { configureGuard, guardStatus, isNativeApp, startGuard, takeBorrowedMinutes } from "./lib/guard";
 
 type Tab = "home" | "train" | "stats" | "settings";
@@ -25,6 +25,7 @@ export default function App() {
   const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
   const state = useApp();
   const balance = balanceOf(state);
+  const earned = todayOf(state).earned;
 
   useEffect(() => {
     const onPrompt = (event: Event) => {
@@ -56,9 +57,9 @@ export default function App() {
       if (cancelled) return;
       if (borrowed > 0) recordBorrowed(borrowed);
 
-      const session = state.session;
-      const sessionLeft = session ? Math.max(0, Math.ceil((session.endsAt - Date.now()) / 60_000)) : 0;
-      await configureGuard(balance + sessionLeft, state.settings.breakEvery);
+      // The guard measures the watched apps itself; we only tell it the limits
+      // and how many minutes training added today.
+      await configureGuard(state.settings.groups, earned, state.settings.breakEvery);
 
       const status = await guardStatus();
       if (!cancelled && status.usageAccess && status.overlay) await startGuard();
@@ -66,7 +67,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [balance, state.session, state.settings.breakEvery]);
+  }, [state.settings.groups, state.settings.breakEvery, earned]);
 
   return (
     <div className="app">
@@ -114,7 +115,8 @@ export default function App() {
         ))}
       </nav>
 
-      <BreathBreak />
+      {/* The native guard owns the pause in the Android app; two overlays would double it. */}
+      {!isNativeApp() && <BreathBreak />}
     </div>
   );
 }

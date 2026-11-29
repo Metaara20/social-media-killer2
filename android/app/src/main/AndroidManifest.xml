@@ -49,6 +49,19 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- The rep counter runs the camera inside the WebView. Without this the
+         WebView refuses getUserMedia, so the trainer never starts. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <!-- Lets the app read the names of the apps it may watch (Android 11+). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <!-- Reads how long the blocked apps were open today (granted in Settings). -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"

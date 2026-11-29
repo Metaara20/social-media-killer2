@@ -40,7 +40,7 @@ The website can time you, but no website can cover TikTok. The Android build is 
 3. **Draw over apps** → allow. This is what covers the screen when the time is up.
 4. **Start guard**. A low-priority notification stays while it runs — that is Android keeping the service alive.
 
-The guard watches TikTok, Instagram and YouTube (`GUARDED_PACKAGES` in `src/lib/guard.ts`). "Borrow 15 min" on the lock screen is written back into the ledger as debt the next time you open the app.
+The guard watches only the apps you put into a group under **Apps & limits** in the settings. Each group has its own daily limit, training minutes are added to every group, and the lock screen only ever appears while one of those apps is in front. "Borrow 15 min" on the lock screen is written back into the ledger as debt the next time you open the app.
 
 **Cost:** nothing. GitHub Actions is free for public repositories, and the app needs no server, no account and no paid service.
 

@@ -10,43 +10,8 @@ import {
   stopGuard,
   type GuardStatus,
 } from "../lib/guard";
-
-function Range({
-  label,
-  value,
-  min,
-  max,
-  step,
-  suffix,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  suffix: string;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="range">
-      <span className="range-head">
-        <span>{label}</span>
-        <b>
-          {value} {suffix}
-        </b>
-      </span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
-    </label>
-  );
-}
+import { GuardApps } from "../components/GuardApps";
+import { Range } from "../components/Range";
 
 export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const state = useApp();
@@ -179,12 +144,15 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               </button>
             )}
             <p className="tiny">
-              The guard watches TikTok, Instagram and YouTube, covers them when your minutes are gone, and pauses
-              the screen every {settings.breakEvery || "—"} minutes. Both permissions above are required.
+              The guard covers only the apps in your groups below, counts their time, blocks them when the group&apos;s
+              limit is used up, and pauses the screen every {settings.breakEvery || "—"} minutes while you are in one
+              of them. Both permissions above are required.
             </p>
           </>
         )}
       </section>
+
+      <GuardApps />
 
       <section className="card">
         <span className="label">Pauses</span>

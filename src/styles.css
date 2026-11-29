@@ -1058,6 +1058,127 @@ input[type="range"]::-moz-range-thumb {
   border: 4px solid #101013;
 }
 
+/* -------------------------------------------------------- app groups */
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 14px;
+  background: var(--bg-1);
+}
+
+.group-name {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  padding: 2px 0;
+}
+
+.group-name:focus {
+  outline: none;
+  border-bottom-color: var(--lime);
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag {
+  padding: 7px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: 11px;
+  font-weight: 700;
+  color: #c9c9d1;
+}
+
+.tag:active {
+  border-color: var(--lime);
+}
+
+.app-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.app-search {
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #0f0f12;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.app-search:focus {
+  outline: none;
+  border-color: var(--lime);
+}
+
+.app-list {
+  max-height: 265px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  font-size: 14px;
+  border-bottom: 1px solid rgba(41, 41, 48, 0.6);
+}
+
+.app-row:last-child {
+  border-bottom: 0;
+}
+
+.app-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.app-owner {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.app-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--lime);
+}
+
+.app-empty {
+  padding: 14px 13px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 /* ------------------------------------------------------------- motion */
 
 @keyframes spin {

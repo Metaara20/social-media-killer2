@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ActivityId, AppState, DayRecord, Settings } from "./types";
+import type { ActivityId, AppGroup, AppState, DayRecord, Settings } from "./types";
 
 const STORAGE_KEY = "social-media-killer/v2";
 
@@ -8,6 +8,15 @@ export const DEFAULT_SETTINGS: Settings = {
   perRep: { pushup: 5, squat: 3, pullup: 5 },
   maxDebt: 90,
   breakEvery: 10,
+  groups: [
+    {
+      id: "social",
+      name: "Social",
+      minutes: 25,
+      packages: ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.instagram.android"],
+    },
+    { id: "video", name: "Video", minutes: 30, packages: ["com.google.android.youtube"] },
+  ],
 };
 
 const emptyReps = (): Record<ActivityId, number> => ({ pushup: 0, squat: 0, pullup: 0 });
@@ -40,6 +49,26 @@ function defaultState(): AppState {
 
 const clampNum = (value: unknown, fallback: number, min: number, max: number): number =>
   typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+
+/** Saved groups are trusted only as far as they make sense. */
+function loadGroups(raw: unknown, fallback: AppGroup[]): AppGroup[] {
+  if (!Array.isArray(raw)) return fallback.map((group) => ({ ...group, packages: [...group.packages] }));
+  const groups: AppGroup[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const value = item as Partial<AppGroup>;
+    const packages = Array.isArray(value.packages)
+      ? [...new Set(value.packages.filter((pkg): pkg is string => typeof pkg === "string").map((pkg) => pkg.trim()))]
+      : [];
+    groups.push({
+      id: typeof value.id === "string" && value.id ? value.id : `group-${groups.length}`,
+      name: typeof value.name === "string" && value.name.trim() ? value.name.trim().slice(0, 24) : "Apps",
+      minutes: clampNum(value.minutes, 15, 0, 600),
+      packages: packages.filter(Boolean),
+    });
+  }
+  return groups;
+}
 
 function load(): AppState {
   try {
@@ -78,6 +107,7 @@ function load(): AppState {
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
           pullup: clampNum(settings.perRep?.pullup, base.settings.perRep.pullup, 1, 30),
         },
+        groups: loadGroups((settings as { groups?: unknown }).groups, base.settings.groups),
       },
       days,
       session:
@@ -234,6 +264,7 @@ export interface SettingsPatch {
   maxDebt?: number;
   breakEvery?: number;
   perRep?: Partial<Record<ActivityId, number>>;
+  groups?: AppGroup[];
 }
 
 export function updateSettings(patch: SettingsPatch): void {
