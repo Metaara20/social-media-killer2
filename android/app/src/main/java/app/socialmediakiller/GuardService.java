@@ -12,11 +12,13 @@ import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -24,13 +26,18 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,6 +62,16 @@ public class GuardService extends Service {
     private static final long TICK_MS = 2000L;
 
     private static boolean running = false;
+
+    /* Snapshot of the last tick, so the app can show what the guard sees. */
+    private static volatile String dbgForeground = null;
+    private static volatile String dbgGroupId = null;
+    private static volatile String dbgGroupName = null;
+    private static volatile int dbgUsed = 0;
+    private static volatile int dbgAllowed = 0;
+    private static volatile String dbgOverlay = null;
+    private static volatile String dbgGroups = "[]";
+    private static volatile long dbgAt = 0;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -106,6 +123,53 @@ public class GuardService extends Service {
         int borrowed = store.getInt("reported", 0);
         if (borrowed > 0) store.edit().putInt("reported", 0).apply();
         return borrowed;
+    }
+
+    /** Asks the app to open a tab the next time it looks ("Train now" on the lock screen). */
+    public static void requestTab(Context context, String tab) {
+        prefs(context).edit().putString("openTab", tab == null ? "" : tab).apply();
+    }
+
+    /** Hands the requested tab over once, then forgets it. */
+    public static String takeOpenTab(Context context) {
+        SharedPreferences store = prefs(context);
+        String tab = store.getString("openTab", "");
+        if (tab != null && !tab.isEmpty()) store.edit().remove("openTab").apply();
+        return tab == null ? "" : tab;
+    }
+
+    /** What the last tick saw: foreground app, group, counted minutes, overlay. */
+    static JSObject debugSnapshot(Context context) {
+        JSObject result = new JSObject();
+        SharedPreferences store = prefs(context);
+        result.put("running", running);
+
+        String foreground = dbgForeground == null ? "" : dbgForeground;
+        result.put("foreground", foreground);
+        String label = "";
+        if (!foreground.isEmpty()) {
+            try {
+                PackageManager manager = context.getPackageManager();
+                label = manager.getApplicationLabel(manager.getApplicationInfo(foreground, 0)).toString();
+            } catch (Exception ignored) {
+                label = foreground;
+            }
+        }
+        result.put("foregroundLabel", label);
+        result.put("groupId", dbgGroupId == null ? "" : dbgGroupId);
+        result.put("groupName", dbgGroupName == null ? "" : dbgGroupName);
+        result.put("used", dbgUsed);
+        result.put("allowed", dbgAllowed);
+        result.put("bonus", store.getInt("bonus", 0));
+        result.put("breakEvery", store.getInt("breakEvery", 0));
+        result.put("overlay", dbgOverlay == null ? "" : dbgOverlay);
+        result.put("updatedAt", dbgAt);
+        try {
+            result.put("groups", new JSArray(dbgGroups));
+        } catch (Exception error) {
+            result.put("groups", new JSArray());
+        }
+        return result;
     }
 
     public static void start(Context context) {
@@ -302,12 +366,15 @@ public class GuardService extends Service {
         return null;
     }
 
-    /** Minutes the apps of one group were in the foreground today. */
-    private int usedMinutesToday(Group group) {
+    /** Foreground time of every app today, fetched once per tick. */
+    private Map<String, UsageStats> usageToday() {
         UsageStatsManager manager = usageManager();
-        if (manager == null) return 0;
-        Map<String, UsageStats> stats =
-                manager.queryAndAggregateUsageStats(startOfDay(), System.currentTimeMillis());
+        if (manager == null) return null;
+        return manager.queryAndAggregateUsageStats(startOfDay(), System.currentTimeMillis());
+    }
+
+    /** Minutes the apps of one group were in the foreground today. */
+    private int usedMinutes(Map<String, UsageStats> stats, Group group) {
         if (stats == null) return 0;
         long total = 0;
         for (String packageName : group.packages) {
@@ -317,26 +384,67 @@ public class GuardService extends Service {
         return (int) (total / 60000L);
     }
 
+    /** Every group with what it has used and what it is allowed today. */
+    private String groupStatusJson(List<Group> groups, Map<String, UsageStats> stats) {
+        JSONArray array = new JSONArray();
+        int bonus = prefs.getInt("bonus", 0);
+        for (Group group : groups) {
+            int used = usedMinutes(stats, group);
+            int allowed = group.minutes + bonus + extraFor(group.id);
+            try {
+                JSONObject item = new JSONObject();
+                item.put("id", group.id);
+                item.put("name", group.name);
+                item.put("minutes", group.minutes);
+                item.put("used", used);
+                item.put("allowed", allowed);
+                item.put("left", Math.max(0, allowed - used));
+                array.put(item);
+            } catch (Exception ignored) {
+                // one broken row must not hide the others
+            }
+        }
+        return array.toString();
+    }
+
     /* ------------------------------------------------------------ decide */
 
     private void evaluate() {
+        long now = System.currentTimeMillis();
+        dbgAt = now;
+
         if (!screenAwake()) {
+            dbgForeground = null;
+            dbgGroupId = null;
+            dbgGroupName = null;
+            dbgUsed = 0;
+            dbgAllowed = 0;
             removeOverlay();
+            dbgOverlay = null;
             lastGroupId = null;
             return;
         }
 
         List<Group> groups = groups();
-        Group group = groupFor(foregroundPackage(), groups);
+        Map<String, UsageStats> stats = usageToday();
+        String foreground = foregroundPackage();
+        Group group = groupFor(foreground, groups);
+
+        dbgForeground = foreground;
+        dbgGroups = groupStatusJson(groups, stats);
+        dbgGroupId = null;
+        dbgGroupName = null;
+        dbgUsed = 0;
+        dbgAllowed = 0;
 
         if (group == null) {
             // Not one of the watched apps: never cover anything here.
             removeOverlay();
+            dbgOverlay = null;
             lastGroupId = null;
             return;
         }
 
-        long now = System.currentTimeMillis();
         if (!group.id.equals(lastGroupId)) {
             // Fresh entry into a watched app: the pause clock starts here.
             lastGroupId = group.id;
@@ -346,10 +454,15 @@ public class GuardService extends Service {
 
         int bonus = prefs.getInt("bonus", 0);
         int allowed = group.minutes + bonus + extraFor(group.id);
-        int used = usedMinutesToday(group);
+        int used = usedMinutes(stats, group);
+        dbgGroupId = group.id;
+        dbgGroupName = group.name;
+        dbgUsed = used;
+        dbgAllowed = allowed;
 
         if (used >= allowed) {
             showBlockOverlay(group, used, allowed);
+            dbgOverlay = overlayKind;
             return;
         }
         if ("block".equals(overlayKind)) removeOverlay();
@@ -359,6 +472,7 @@ public class GuardService extends Service {
             lastBreakAt = now;
             showBreathOverlay();
         }
+        dbgOverlay = overlayKind;
     }
 
     /* ------------------------------------------------------------- overlays */
@@ -397,34 +511,85 @@ public class GuardService extends Service {
         return params;
     }
 
+    /** Pauses whatever player is running. Android does it on the media key. */
+    private void pauseVideoOnce() {
+        try {
+            AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio == null) return;
+            long now = System.currentTimeMillis();
+            audio.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
+            audio.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
+        } catch (Exception ignored) {
+            // not every player listens to media keys; the lock still shows
+        }
+    }
+
+    /** Leaves the blocked app and puts the phone on its home screen. */
+    private void exitToHome(Group group) {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(home);
+            Toast.makeText(this,
+                    "You are on the home screen. " + group.name + " stays locked until you train.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception error) {
+            Toast.makeText(this, "Could not open the home screen", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void showBlockOverlay(Group group, int used, int allowed) {
         if ("block".equals(overlayKind) && group.id.equals(overlayGroupId)) return;
         removeOverlay();
+        // The clip behind the lock would keep playing otherwise.
+        pauseVideoOnce();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(Color.parseColor("#F20A0A0B"));
-        root.setPadding(dp(28), dp(28), dp(28), dp(28));
+        root.setBackgroundColor(Color.parseColor("#FC07070A"));
+        root.setPadding(dp(26), dp(26), dp(26), dp(26));
 
-        root.addView(text("Time's up", 32, Color.parseColor("#C8FA4B"), true));
-        root.addView(text(group.name + " · " + used + " of " + allowed + " minutes today", 15,
-                Color.parseColor("#8B8B95"), false));
+        TextView kicker = text("SOCIAL MEDIA KILLER", 11, Color.parseColor("#C8FA4B"), true);
+        kicker.setLetterSpacing(0.2f);
+        root.addView(kicker);
 
-        Button train = button("Train for more", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        TextView title = text("Time's up", 42, Color.WHITE, true);
+        title.setPadding(0, dp(8), 0, dp(6));
+        root.addView(title);
+
+        root.addView(text(group.name + " · " + used + " of " + allowed + " minutes used today", 16,
+                Color.parseColor("#DCDCE4"), false));
+
+        TextView hint = text("Video paused. Pick one:", 14, Color.parseColor("#9A9AA4"), false);
+        hint.setPadding(0, dp(12), 0, dp(4));
+        root.addView(hint);
+
+        Button train = button("Train now", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
         train.setOnClickListener(v -> {
             removeOverlay();
+            // Leaves the blocked app and opens the training screen in our app.
+            requestTab(this, "train");
             openApp();
         });
         root.addView(train, buttonParams());
 
-        Button borrow = button("Borrow 15 min", Color.parseColor("#1C1C22"), Color.parseColor("#F2F2F5"));
+        Button borrow = button("Borrow 50 minutes", Color.parseColor("#1C1C22"), Color.parseColor("#F2F2F5"));
         borrow.setOnClickListener(v -> {
-            addExtra(group.id, 15);
-            prefs.edit().putInt("reported", prefs.getInt("reported", 0) + 15).apply();
+            addExtra(group.id, 50);
+            prefs.edit().putInt("reported", prefs.getInt("reported", 0) + 50).apply();
             removeOverlay();
+            Toast.makeText(this, "50 minutes added to " + group.name, Toast.LENGTH_SHORT).show();
         });
         root.addView(borrow, buttonParams());
+
+        Button exit = button("Exit", Color.parseColor("#14141A"), Color.parseColor("#C9C9D2"));
+        exit.setOnClickListener(v -> {
+            removeOverlay();
+            exitToHome(group);
+        });
+        root.addView(exit, buttonParams());
 
         addOverlay(root, "block", group.id);
     }

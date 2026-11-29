@@ -5,7 +5,14 @@ import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { BreathBreak } from "./components/BreathBreak";
 import { balanceOf, recordBorrowed, todayOf, useApp } from "./lib/store";
-import { configureGuard, guardStatus, isNativeApp, startGuard, takeBorrowedMinutes } from "./lib/guard";
+import {
+  configureGuard,
+  guardStatus,
+  isNativeApp,
+  startGuard,
+  takeBorrowedMinutes,
+  takeOpenTab,
+} from "./lib/guard";
 
 type Tab = "home" | "train" | "stats" | "settings";
 
@@ -38,6 +45,22 @@ export default function App() {
     return () => {
       window.removeEventListener("beforeinstallprompt", onPrompt);
       window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  // "Train now" on the lock screen opens this app with a request for the train tab.
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let cancelled = false;
+    const check = async () => {
+      const request = await takeOpenTab();
+      if (!cancelled && request === "train") setTab("train");
+    };
+    void check();
+    const id = setInterval(() => void check(), 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
     };
   }, []);
 

@@ -9,6 +9,31 @@ export interface GuardStatus {
   running: boolean;
 }
 
+export interface GuardGroupInfo {
+  id: string;
+  name: string;
+  minutes: number;
+  used: number;
+  allowed: number;
+  left: number;
+}
+
+/** What the guard saw on its last 2-second tick. */
+export interface GuardDebug {
+  running: boolean;
+  foreground: string;
+  foregroundLabel: string;
+  groupId: string;
+  groupName: string;
+  used: number;
+  allowed: number;
+  bonus: number;
+  breakEvery: number;
+  overlay: string;
+  updatedAt: number;
+  groups: GuardGroupInfo[];
+}
+
 interface GuardApi {
   status(): Promise<GuardStatus>;
   openUsageSettings(): Promise<void>;
@@ -18,6 +43,8 @@ interface GuardApi {
   stop(): Promise<void>;
   takeBorrowed(): Promise<{ minutes: number }>;
   apps(): Promise<{ apps: { package: string; label: string }[] }>;
+  debug(): Promise<GuardDebug>;
+  takeOpenTab(): Promise<{ tab: string }>;
 }
 
 const Guard = registerPlugin<GuardApi>("Guard");
@@ -103,5 +130,54 @@ export async function takeBorrowedMinutes(): Promise<number> {
     return Math.max(0, Math.round(result.minutes ?? 0));
   } catch {
     return 0;
+  }
+}
+
+const num = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
+
+/** The guard's last view of the phone: foreground app, counted minutes, overlay. */
+export async function guardDebug(): Promise<GuardDebug | null> {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = (await Guard.debug()) as Partial<GuardDebug> | null;
+    if (!raw) return null;
+    const groups = Array.isArray(raw.groups)
+      ? raw.groups.map((group) => ({
+          id: `${group?.id ?? ""}`,
+          name: `${group?.name ?? "Apps"}`,
+          minutes: num(group?.minutes),
+          used: num(group?.used),
+          allowed: num(group?.allowed),
+          left: num(group?.left),
+        }))
+      : [];
+    return {
+      running: Boolean(raw.running),
+      foreground: `${raw.foreground ?? ""}`,
+      foregroundLabel: `${raw.foregroundLabel ?? ""}`,
+      groupId: `${raw.groupId ?? ""}`,
+      groupName: `${raw.groupName ?? ""}`,
+      used: num(raw.used),
+      allowed: num(raw.allowed),
+      bonus: num(raw.bonus),
+      breakEvery: num(raw.breakEvery),
+      overlay: `${raw.overlay ?? ""}`,
+      updatedAt: num(raw.updatedAt),
+      groups,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** "Train now" on the lock screen asked for the training tab. */
+export async function takeOpenTab(): Promise<string> {
+  if (!isNativeApp()) return "";
+  try {
+    const result = await Guard.takeOpenTab();
+    return `${result?.tab ?? ""}`;
+  } catch {
+    return "";
   }
 }

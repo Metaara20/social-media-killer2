@@ -11,6 +11,7 @@ import {
   type GuardStatus,
 } from "../lib/guard";
 import { GuardApps } from "../components/GuardApps";
+import { GuardDebugCard } from "../components/GuardDebug";
 import { Range } from "../components/Range";
 
 export function SettingsView({ onInstall }: { onInstall?: () => void }) {
@@ -151,6 +152,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           </>
         )}
       </section>
+
+      {isNativeApp() && <GuardDebugCard />}
 
       <GuardApps />
 

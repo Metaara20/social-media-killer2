@@ -141,6 +141,20 @@ public class GuardPlugin extends Plugin {
         call.resolve();
     }
 
+    /** What the guard currently sees, for the debug card in the app. */
+    @PluginMethod
+    public void debug(PluginCall call) {
+        call.resolve(GuardService.debugSnapshot(getContext()));
+    }
+
+    /** "Train now" on the lock screen asks for the training tab once. */
+    @PluginMethod
+    public void takeOpenTab(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("tab", GuardService.takeOpenTab(getContext()));
+        call.resolve(result);
+    }
+
     /** Minutes borrowed from the lock screen; the web ledger takes them over. */
     @PluginMethod
     public void takeBorrowed(PluginCall call) {

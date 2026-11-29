@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   balanceOf,
   carryOf,
@@ -13,6 +13,7 @@ import {
 import { useNow } from "../lib/useNow";
 import { dateShort, mmss } from "../lib/format";
 import { ACTIVITIES } from "../lib/types";
+import { guardDebug, isNativeApp, type GuardDebug } from "../lib/guard";
 
 const PRESETS = [5, 15, 30, 60];
 const NUDGE_KEY = "social-media-killer/install-nudge";
@@ -80,7 +81,110 @@ function Dial({ frac, tone, children }: { frac: number; tone: "lime" | "red" | "
   );
 }
 
+/**
+ * In the Android app the guard is the limit: it measures every group itself.
+ * So the home screen shows what it counted, not the web-only budget dial.
+ */
+function NativeHome({ onTrain }: { onTrain: () => void }) {
+  const state = useApp();
+  const [debug, setDebug] = useState<GuardDebug | null>(null);
+  const day = todayOf(state);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      void guardDebug().then((next) => {
+        if (alive) setDebug(next);
+      });
+    };
+    load();
+    const id = setInterval(load, 2000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const measured = new Map((debug?.groups ?? []).map((group) => [group.id, group]));
+  const groups = state.settings.groups;
+
+  return (
+    <div className="view">
+      <section className="card hero">
+        <div className="row-between">
+          <span className="label">Time left per group</span>
+          <span className="label dim">{dateShort(dayKey())}</span>
+        </div>
+
+        <div className="limit-list">
+          {groups.length === 0 && (
+            <p className="note">No group yet. Add the apps you want to watch in You → Apps.</p>
+          )}
+          {groups.map((group) => {
+            const entry = measured.get(group.id);
+            const allowed = Math.max(1, entry?.allowed ?? group.minutes + day.earned);
+            const used = entry?.used ?? 0;
+            const left = Math.max(0, allowed - used);
+            const frac = Math.min(1, used / allowed);
+            const active = debug?.groupId === group.id;
+            return (
+              <div key={group.id} className={`limit${active ? " active" : ""}`}>
+                <div className="limit-head">
+                  <span className="limit-name">
+                    {group.name}
+                    {active && <span className="limit-live">now</span>}
+                  </span>
+                  <b className={left === 0 ? "neg" : undefined}>{left} min left</b>
+                </div>
+                <div className="bar-track">
+                  <span
+                    className={`bar-fill${left === 0 ? " danger" : ""}`}
+                    style={{ width: `${Math.round(frac * 100)}%` }}
+                  />
+                </div>
+                <span className="limit-foot">
+                  {used} of {allowed} min used{left === 0 ? " · locked" : ""}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="stat-row">
+          <div>
+            <b>+{day.earned}</b>
+            <span>earned today</span>
+          </div>
+          <div>
+            <b>{debug?.running ? "on" : "off"}</b>
+            <span>guard</span>
+          </div>
+          <div>
+            <b>{state.settings.breakEvery || "—"}</b>
+            <span>min pause</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <span className="label">Earn minutes</span>
+        <p className="note">
+          Every rep adds minutes to all groups. One push-up is worth {state.settings.perRep.pushup} min.
+        </p>
+        <button className="btn primary" onClick={onTrain}>
+          Train now
+        </button>
+      </section>
+
+      <p className="tiny">
+        The guard counts only the apps in your groups. Everything outside them is yours, no limit.
+      </p>
+    </div>
+  );
+}
+
 export function HomeView({ onTrain }: { onTrain: () => void }) {
+  if (isNativeApp()) return <NativeHome onTrain={onTrain} />;
   const state = useApp();
   const now = useNow(500);
   const [notice, setNotice] = useState("");
