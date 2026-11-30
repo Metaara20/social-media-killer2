@@ -82,8 +82,8 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
         setNotice("Schuldenlimit erreicht.");
         return;
       }
-      const minutes = await takeBorrowedMinutes();
-      if (minutes > 0) recordBorrowed(minutes);
+      const entries = await takeBorrowedMinutes();
+      for (const entry of entries) recordBorrowed(entry.minutes, entry.day);
     } else {
       recordBorrowed(15);
     }

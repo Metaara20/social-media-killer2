@@ -4,7 +4,7 @@ import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { BreathBreak } from "./components/BreathBreak";
-import { balanceOf, recordBorrowed, todayOf, useApp } from "./lib/store";
+import { balanceOf, carryOf, getState, recordBorrowed, todayOf, useApp } from "./lib/store";
 import {
   configureGuard,
   guardStatus,
@@ -31,6 +31,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("home");
   const [cameraRequest, setCameraRequest] = useState(0);
   const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
+  // Bumped when the app comes back to the front, so the guard gets a fresh
+  // ledger even if the day changed while it was in the background.
+  const [ledgerPing, setLedgerPing] = useState(0);
   const state = useApp();
   const balance = balanceOf(state);
   const earned = todayOf(state).earned;
@@ -46,6 +49,18 @@ export default function App() {
     return () => {
       window.removeEventListener("beforeinstallprompt", onPrompt);
       window.removeEventListener("appinstalled", onInstalled);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") setLedgerPing((count) => count + 1);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
     };
   }, []);
 
@@ -81,13 +96,15 @@ export default function App() {
     void (async () => {
       const borrowed = await takeBorrowedMinutes();
       if (cancelled) return;
-      if (borrowed > 0) recordBorrowed(borrowed);
+      // Book every borrow on the day it was made, not on the day we collect it.
+      for (const entry of borrowed) recordBorrowed(entry.minutes, entry.day);
 
-      // The guard measures the watched apps itself; we only tell it the limits
-      // and how many minutes training added today.
+      // The guard measures the watched apps itself; we tell it the limits, how
+      // many minutes training added today and what yesterday left over.
       await configureGuard(
         state.settings.groups,
         earned,
+        carryOf(getState()),
         state.settings.breakEvery,
         state.settings.maxDebt,
         state.settings.perRep.pushup,
@@ -105,6 +122,7 @@ export default function App() {
     state.settings.maxDebt,
     state.settings.perRep.pushup,
     earned,
+    ledgerPing,
   ]);
 
   return (

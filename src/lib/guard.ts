@@ -43,13 +43,14 @@ interface GuardApi {
   configure(options: {
     groups: string;
     bonus: number;
+    carry: number;
     breakEvery: number;
     maxDebt: number;
     pushupRate: number;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
-  takeBorrowed(): Promise<{ minutes: number }>;
+  takeBorrowed(): Promise<{ minutes: number; entries?: { day: string; minutes: number }[] }>;
   borrow(options: { minutes: number }): Promise<{ ok: boolean }>;
   apps(): Promise<{ apps: { package: string; label: string }[] }>;
   debug(): Promise<GuardDebug>;
@@ -106,13 +107,14 @@ export async function listGuardApps(): Promise<GuardApp[]> {
 }
 
 /**
- * Hands the guard the groups it should watch, plus today's earned minutes.
- * The guard measures real foreground time itself and only covers apps that
- * belong to a group.
+ * Hands the guard the groups it should watch, today's earned minutes and the
+ * ledger's carry (negative = debt from yesterday). The guard measures real
+ * foreground time itself and only covers apps that belong to a group.
  */
 export async function configureGuard(
   groups: AppGroup[],
   bonusMinutes: number,
+  carry: number,
   breakEvery: number,
   maxDebt: number,
   pushupRate: number,
@@ -127,6 +129,7 @@ export async function configureGuard(
   await Guard.configure({
     groups: JSON.stringify(payload),
     bonus: Math.max(0, Math.round(bonusMinutes)),
+    carry: Math.round(carry),
     breakEvery: Math.max(0, Math.round(breakEvery)),
     maxDebt: Math.max(0, Math.round(maxDebt)),
     pushupRate: Math.max(1, Math.round(pushupRate)),
@@ -143,14 +146,26 @@ export async function stopGuard(): Promise<void> {
   await Guard.stop().catch(() => undefined);
 }
 
-/** Minutes borrowed from the lock screen, so the ledger can record them. */
-export async function takeBorrowedMinutes(): Promise<number> {
-  if (!isNativeApp()) return 0;
+/**
+ * Minutes borrowed on the lock screen, with the day they were borrowed, so
+ * the ledger can book them where they belong.
+ */
+export async function takeBorrowedMinutes(): Promise<{ day: string; minutes: number }[]> {
+  if (!isNativeApp()) return [];
   try {
     const result = await Guard.takeBorrowed();
-    return Math.max(0, Math.round(result.minutes ?? 0));
+    const entries = Array.isArray(result?.entries) ? result.entries : [];
+    const rows = entries
+      .map((entry) => ({
+        day: `${entry?.day ?? ""}`,
+        minutes: Math.max(0, Math.round(Number(entry?.minutes ?? 0))),
+      }))
+      .filter((entry) => entry.minutes > 0);
+    if (rows.length > 0) return rows;
+    const legacy = Math.max(0, Math.round(result?.minutes ?? 0));
+    return legacy > 0 ? [{ day: "", minutes: legacy }] : [];
   } catch {
-    return 0;
+    return [];
   }
 }
 

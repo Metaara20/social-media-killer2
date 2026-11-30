@@ -123,11 +123,15 @@ public class GuardPlugin extends Plugin {
         }
     }
 
-    /** Pushes the watched groups and today's earned minutes to the guard. */
+    /**
+     * Pushes the watched groups, today's earned minutes and the ledger's carry
+     * (negative = debt) to the guard.
+     */
     @PluginMethod
     public void configure(PluginCall call) {
         String groups = call.getString("groups");
         Integer bonus = call.getInt("bonus");
+        Integer carry = call.getInt("carry");
         Integer breakEvery = call.getInt("breakEvery");
 
         Integer maxDebt = call.getInt("maxDebt");
@@ -137,6 +141,7 @@ public class GuardPlugin extends Plugin {
                 getContext(),
                 groups == null ? "[]" : groups,
                 bonus == null ? 0 : bonus,
+                carry == null ? 0 : carry,
                 breakEvery == null ? 0 : breakEvery,
                 maxDebt == null ? 90 : maxDebt,
                 pushupRate == null ? 5 : pushupRate);
@@ -279,11 +284,9 @@ public class GuardPlugin extends Plugin {
         }
     }
 
-    /** Minutes borrowed from the lock screen; the web ledger takes them over. */
+    /** Minutes borrowed from the lock screen, each with the day it happened. */
     @PluginMethod
     public void takeBorrowed(PluginCall call) {
-        JSObject result = new JSObject();
-        result.put("minutes", GuardService.takeBorrowed(getContext()));
-        call.resolve(result);
+        call.resolve(GuardService.takeBorrowed(getContext()));
     }
 }

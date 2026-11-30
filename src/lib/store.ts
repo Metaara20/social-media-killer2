@@ -279,13 +279,20 @@ export function updateSettings(patch: SettingsPatch): void {
   commit(next);
 }
 
-/** Debt taken on the Android lock screen ("Borrow 15 min"). */
-export function recordBorrowed(minutes: number): void {
-  if (!Number.isFinite(minutes) || minutes <= 0) return;
-  const next = withToday();
-  const day = next.days[dayKey()];
-  day.used += Math.round(minutes);
-  day.borrowed += Math.round(minutes);
+/**
+ * Debt taken on the Android lock screen ("Borrow 15 min"). The guard hands
+ * over the day the borrow happened, so a borrow just before midnight is
+ * booked on that day and really is missing the next morning.
+ */
+export function recordBorrowed(minutes: number, day: string = dayKey()): void {
+  const amount = Math.round(minutes);
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const target = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : dayKey();
+  const next: AppState = structuredClone(state);
+  if (!next.days[target]) next.days[target] = emptyDay(target, next.settings.budget);
+  const record = next.days[target];
+  record.used += amount;
+  record.borrowed += amount;
   commit(next);
 }
 

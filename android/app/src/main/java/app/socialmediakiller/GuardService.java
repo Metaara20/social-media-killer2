@@ -118,18 +118,23 @@ public class GuardService extends Service {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    public static void saveConfig(Context context, String groupsJson, int bonus, int breakEvery, int maxDebt, int pushupRate) {
+    /**
+     * The ledger's view: the watched groups, today's earned minutes and the
+     * carry from yesterday (negative = debt). The borrows the app hands over
+     * are already booked by the time this arrives, so its carry is the better
+     * book and the guard's own debtCarry is dropped.
+     */
+    public static void saveConfig(Context context, String groupsJson, int bonus, int carry,
+                                  int breakEvery, int maxDebt, int pushupRate) {
         SharedPreferences store = prefs(context);
-        SharedPreferences.Editor editor = store.edit();
-        if (!dayKey().equals(store.getString("day", ""))) {
-            // A new day: today's borrows are gone, and so is the report back.
-            editor.putString("extra", "{}")
-                    .putInt("reported", 0)
-                    .putInt("borrowTotal", 0)
-                    .putString("day", dayKey());
-        }
-        editor.putString("groups", groupsJson == null ? "[]" : groupsJson)
+        // Also rolling over here: a config that arrives after midnight must
+        // still remember yesterday's borrows before it replaces the numbers.
+        rollover(store);
+        store.edit()
+                .putString("groups", groupsJson == null ? "[]" : groupsJson)
                 .putInt("bonus", Math.max(0, bonus))
+                .putInt("carry", carry)
+                .putInt("debtCarry", 0)
                 .putInt("breakEvery", Math.max(0, breakEvery))
                 .putInt("maxDebt", Math.max(0, maxDebt))
                 .putInt("pushupRate", Math.max(1, pushupRate))
@@ -148,23 +153,19 @@ public class GuardService extends Service {
     public static boolean borrow(Context context, int minutes) {
         if (minutes <= 0) return false;
         SharedPreferences store = prefs(context);
+        rollover(store);
         int maxDebt = Math.max(0, store.getInt("maxDebt", 90));
         int borrowed = Math.max(0, store.getInt("borrowTotal", 0));
         if (borrowed + minutes > maxDebt) return false;
         try {
-            JSONArray groups = new JSONArray(store.getString("groups", "[]"));
-            JSONObject extra = new JSONObject(store.getString("extra", "{}"));
-            for (int index = 0; index < groups.length(); index++) {
-                JSONObject item = groups.optJSONObject(index);
-                if (item == null) continue;
-                String id = item.optString("id", "");
-                if (id.isEmpty()) continue;
-                extra.put(id, Math.max(0, extra.optInt(id, 0)) + minutes);
-            }
+            JSONObject reported = reportedByDay(store);
+            int legacy = store.getInt("reported", 0);
+            if (legacy > 0) addReported(reported, store.getString("reportedDay", dayKey()), legacy);
+            addReported(reported, dayKey(), minutes);
             store.edit()
-                    .putString("extra", extra.toString())
                     .putInt("borrowTotal", borrowed + minutes)
-                    .putInt("reported", store.getInt("reported", 0) + minutes)
+                    .putString("reportedByDay", reported.toString())
+                    .remove("reported")
                     .apply();
             overlayDirty = true;
             return true;
@@ -188,11 +189,46 @@ public class GuardService extends Service {
         }
     }
 
-    public static int takeBorrowed(Context context) {
+    /**
+     * Hands the unreported borrows to the app together with the day each one
+     * happened, so the ledger books them there and its carry really is short
+     * the next morning. Once they are older than today the ledger owns the
+     * debt, so the guard stops subtracting it on its own.
+     */
+    public static JSObject takeBorrowed(Context context) {
         SharedPreferences store = prefs(context);
-        int borrowed = store.getInt("reported", 0);
-        if (borrowed > 0) store.edit().putInt("reported", 0).apply();
-        return borrowed;
+        rollover(store);
+        JSONObject map = reportedByDay(store);
+        int legacy = store.getInt("reported", 0);
+        if (legacy > 0) addReported(map, store.getString("reportedDay", dayKey()), legacy);
+
+        JSArray entries = new JSArray();
+        int total = 0;
+        boolean fromEarlierDay = false;
+        String today = dayKey();
+        java.util.Iterator<String> keys = map.keys();
+        while (keys.hasNext()) {
+            String day = keys.next();
+            int minutes = Math.max(0, map.optInt(day, 0));
+            if (minutes <= 0) continue;
+            if (!today.equals(day)) fromEarlierDay = true;
+            JSObject entry = new JSObject();
+            entry.put("day", day);
+            entry.put("minutes", minutes);
+            entries.put(entry);
+            total += minutes;
+        }
+
+        SharedPreferences.Editor editor = store.edit()
+                .putString("reportedByDay", "{}")
+                .remove("reported");
+        if (fromEarlierDay) editor.putInt("debtCarry", 0);
+        editor.apply();
+
+        JSObject result = new JSObject();
+        result.put("minutes", total);
+        result.put("entries", entries);
+        return result;
     }
 
     /** Asks the app to open a tab the next time it looks ("Train now" on the lock screen). */
@@ -377,26 +413,43 @@ public class GuardService extends Service {
         return groups;
     }
 
-    private JSONObject extras() {
+    /** Unreported borrows, keyed by the day they happened. */
+    private static JSONObject reportedByDay(SharedPreferences store) {
         try {
-            return new JSONObject(prefs.getString("extra", "{}"));
+            return new JSONObject(store.getString("reportedByDay", "{}"));
         } catch (Exception error) {
             return new JSONObject();
         }
     }
 
-    private int extraFor(String groupId) {
-        return Math.max(0, extras().optInt(groupId, 0));
+    private static void addReported(JSONObject map, String day, int minutes) {
+        try {
+            map.put(day, Math.max(0, map.optInt(day, 0)) + minutes);
+        } catch (Exception ignored) {
+            // a broken map only costs the ledger one line
+        }
     }
 
-    private void addExtra(String groupId, int minutes) {
-        try {
-            JSONObject map = extras();
-            map.put(groupId, Math.max(0, map.optInt(groupId, 0)) + minutes);
-            prefs.edit().putString("extra", map.toString()).apply();
-        } catch (Exception ignored) {
-            // borrowing is a bonus: failing it must not break the guard
-        }
+    /**
+     * A new day. Today's earned minutes and the ledger's carry are stale, so
+     * they go to zero until the app sends new ones; yesterday's borrows stay
+     * owed as debtCarry and are taken off today's allowance until the ledger
+     * has them. The reported borrows are kept so the app can still collect
+     * them and book them on the day they were made.
+     */
+    private static void rollover(SharedPreferences store) {
+        String today = dayKey();
+        if (today.equals(store.getString("day", ""))) return;
+        int borrowed = Math.max(0, store.getInt("borrowTotal", 0));
+        store.edit()
+                .putString("day", today)
+                .putInt("debtCarry", Math.max(0, store.getInt("debtCarry", 0)) + borrowed)
+                .putInt("borrowTotal", 0)
+                .putInt("bonus", 0)
+                .putInt("carry", 0)
+                .putString("extra", "{}")
+                .apply();
+        overlayDirty = true;
     }
 
     private boolean screenAwake() {
@@ -456,21 +509,95 @@ public class GuardService extends Service {
         return (int) (total / 60000L);
     }
 
+    /** One group's numbers for today, with the shared pot already applied. */
+    private static final class BudgetRow {
+        final int used;
+        final int allowed;
+
+        BudgetRow(int used, int allowed) {
+            this.used = used;
+            this.allowed = allowed;
+        }
+    }
+
+    /** Debt is spread over the groups by their limits, so it is paid once. */
+    private static int[] debtShares(int debt, int[] limits, int totalLimit) {
+        int[] shares = new int[limits.length];
+        if (debt <= 0 || totalLimit <= 0) return shares;
+        int left = debt;
+        for (int index = 0; index < limits.length; index++) {
+            long share = (long) debt * limits[index] / totalLimit;
+            shares[index] = (int) Math.min(limits[index], share);
+            left -= shares[index];
+        }
+        // Integer division leaves a few minutes behind: fill up where there is room.
+        for (int index = 0; index < limits.length && left > 0; index++) {
+            int room = limits[index] - shares[index];
+            int add = Math.min(room, left);
+            shares[index] += add;
+            left -= add;
+        }
+        return shares;
+    }
+
+    /**
+     * What every group may use today. The earned minutes, the ledger's carry
+     * and today's borrows are one shared pot, so a minute earned once is only
+     * ever granted once, no matter how many groups are watched. Mirrors
+     * src/lib/guardBudget.ts; keep the two in step.
+     */
+    private List<BudgetRow> budgetRows(List<Group> groups, Map<String, UsageStats> stats) {
+        int pool = prefs.getInt("bonus", 0)
+                + prefs.getInt("carry", 0)
+                + prefs.getInt("borrowTotal", 0)
+                - Math.max(0, prefs.getInt("debtCarry", 0));
+        int extra = Math.max(0, pool);
+        int debt = Math.max(0, -pool);
+
+        int size = groups.size();
+        int[] limits = new int[size];
+        int[] used = new int[size];
+        int totalLimit = 0;
+        for (int index = 0; index < size; index++) {
+            limits[index] = Math.max(0, groups.get(index).minutes);
+            used[index] = usedMinutes(stats, groups.get(index));
+            totalLimit += limits[index];
+        }
+
+        int[] shares = debtShares(debt, limits, totalLimit);
+        int[] effective = new int[size];
+        for (int index = 0; index < size; index++) {
+            effective[index] = Math.max(0, limits[index] - shares[index]);
+        }
+
+        List<BudgetRow> rows = new ArrayList<>();
+        for (int index = 0; index < size; index++) {
+            // Time another group spent above its own limit comes off the pot.
+            int othersOver = 0;
+            for (int other = 0; other < size; other++) {
+                if (other == index) continue;
+                othersOver += Math.max(0, used[other] - effective[other]);
+            }
+            int allowed = Math.max(0, effective[index] + extra - othersOver);
+            rows.add(new BudgetRow(used[index], allowed));
+        }
+        return rows;
+    }
+
     /** Every group with what it has used and what it is allowed today. */
-    private String groupStatusJson(List<Group> groups, Map<String, UsageStats> stats) {
+    private String groupStatusJson(List<Group> groups, List<BudgetRow> rows) {
         JSONArray array = new JSONArray();
-        int bonus = prefs.getInt("bonus", 0);
-        for (Group group : groups) {
-            int used = usedMinutes(stats, group);
-            int allowed = group.minutes + bonus + extraFor(group.id);
+        for (int index = 0; index < groups.size(); index++) {
+            Group group = groups.get(index);
+            BudgetRow row = rows.get(index);
             try {
                 JSONObject item = new JSONObject();
                 item.put("id", group.id);
                 item.put("name", group.name);
                 item.put("minutes", group.minutes);
-                item.put("used", used);
-                item.put("allowed", allowed);
-                item.put("left", Math.max(0, allowed - used));
+                item.put("used", row.used);
+                item.put("allowed", row.allowed);
+                item.put("left", Math.max(0, row.allowed - row.used));
                 array.put(item);
             } catch (Exception ignored) {
                 // one broken row must not hide the others
@@ -484,6 +611,9 @@ public class GuardService extends Service {
     private void evaluate() {
         long now = System.currentTimeMillis();
         dbgAt = now;
+
+        // Midnight can pass with the guard running and the app closed.
+        rollover(prefs);
 
         if (!screenAwake()) {
             dbgForeground = null;
@@ -499,11 +629,12 @@ public class GuardService extends Service {
 
         List<Group> groups = groups();
         Map<String, UsageStats> stats = usageToday();
+        List<BudgetRow> rows = budgetRows(groups, stats);
         String foreground = foregroundPackage();
         Group group = groupFor(foreground, groups);
 
         dbgForeground = foreground;
-        dbgGroups = groupStatusJson(groups, stats);
+        dbgGroups = groupStatusJson(groups, rows);
         dbgGroupId = null;
         dbgGroupName = null;
         dbgUsed = 0;
@@ -524,9 +655,9 @@ public class GuardService extends Service {
             if ("block".equals(overlayKind) && !group.id.equals(overlayGroupId)) removeOverlay();
         }
 
-        int bonus = prefs.getInt("bonus", 0);
-        int allowed = group.minutes + bonus + extraFor(group.id);
-        int used = usedMinutes(stats, group);
+        BudgetRow row = rows.get(groups.indexOf(group));
+        int allowed = row.allowed;
+        int used = row.used;
         dbgGroupId = group.id;
         dbgGroupName = group.name;
         dbgUsed = used;
