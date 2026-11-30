@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { eraseEverything, resetToday, updateSettings, useApp } from "../lib/store";
-import { ACTIVITIES, type ActivityId } from "../lib/types";
+import { ACTIVITIES, type ActivityId, type PushupDepth } from "../lib/types";
+import { PUSHUP_DEPTHS } from "../lib/counting";
 import {
   clearLockImage,
   guardStatus,
@@ -80,6 +81,25 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           />
         ))}
         <p className="tiny">Höhere Kurse heißen weniger Scrollen für die gleiche Arbeit.</p>
+      </section>
+
+      <section className="card">
+        <span className="label">Liegestütz-Tiefe</span>
+        <div className="chips">
+          {(Object.keys(PUSHUP_DEPTHS) as PushupDepth[]).map((id) => (
+            <button
+              key={id}
+              className={`chip ${settings.pushupDepth === id ? "active" : ""}`}
+              onClick={() => updateSettings({ pushupDepth: id })}
+            >
+              {PUSHUP_DEPTHS[id].label}
+            </button>
+          ))}
+        </div>
+        <p className="tiny">
+          {PUSHUP_DEPTHS[settings.pushupDepth].hint} Gilt für die Kamera; im Training lässt sich die Tiefe auch
+          umschalten.
+        </p>
       </section>
 
       <section className="card">

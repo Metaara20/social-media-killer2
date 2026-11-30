@@ -1,4 +1,4 @@
-import type { ActivityId } from "./types";
+import type { ActivityId, PushupDepth } from "./types";
 
 /**
  * Counting lives in this file and imports nothing from MediaPipe, so the whole
@@ -40,6 +40,22 @@ export function angleAt3D(a: Landmark, b: Landmark, c: Landmark): number {
   const m2 = Math.hypot(v2x, v2y, v2z);
   if (m1 < 1e-6 || m2 < 1e-6) return 180;
   const cos = Math.min(1, Math.max(-1, (v1x * v2x + v1y * v2y + v1z * v2z) / (m1 * m2)));
+  return (Math.acos(cos) * 180) / Math.PI;
+}
+
+/**
+ * Angle in degrees at `b`, from the picture only. Depth is left out: from the
+ * front the model guesses it, and a guessed z bends the arm in the wrong place.
+ */
+export function angleAt2D(a: Landmark, b: Landmark, c: Landmark): number {
+  const v1x = a.x - b.x;
+  const v1y = a.y - b.y;
+  const v2x = c.x - b.x;
+  const v2y = c.y - b.y;
+  const m1 = Math.hypot(v1x, v1y);
+  const m2 = Math.hypot(v2x, v2y);
+  if (m1 < 1e-6 || m2 < 1e-6) return 180;
+  const cos = Math.min(1, Math.max(-1, (v1x * v2x + v1y * v2y) / (m1 * m2)));
   return (Math.acos(cos) * 180) / Math.PI;
 }
 
@@ -138,41 +154,12 @@ const KNEES: [number, number, number][] = [
   [24, 26, 28],
 ];
 
-const PLANK_LINES: [number, number, number][] = [
-  [11, 23, 27],
-  [12, 24, 28],
-];
-
 /** Shoulder-to-hip distance in the picture: how much of the frame you fill. */
 function bodySize(image: Landmark[]): number {
   const shoulders = midPoint(image[11], image[12]);
   const hips = midPoint(image[23], image[24]);
   if (!shoulders || !hips) return 0;
   return Math.hypot(shoulders.x - hips.x, shoulders.y - hips.y);
-}
-
-/**
- * Plank check: straight line shoulder-hip-ankle. Only meaningful when the
- * torso is actually side-on in the picture — from the front the hips are
- * hidden behind the body, the model guesses them, and the angle is noise.
- * Front views are checked through the hands instead.
- */
-function plankAngle(image: Landmark[] | undefined, world: Landmark[] | undefined): number | null {
-  if (!image) return null;
-  const shoulders = midPoint(image[11], image[12]);
-  const hips = midPoint(image[23], image[24]);
-  if (!shoulders || !hips) return null;
-  const shoulderWidth = Math.hypot(image[11].x - image[12].x, image[11].y - image[12].y);
-  const torso = Math.hypot(shoulders.x - hips.x, shoulders.y - hips.y);
-  if (shoulderWidth < 0.02 || torso < shoulderWidth * 0.6) return null;
-
-  const values: number[] = [];
-  for (const [shoulder, hip, ankle] of PLANK_LINES) {
-    if (!isVisible(image[shoulder], 0.65) || !isVisible(image[hip], 0.65) || !isVisible(image[ankle], 0.65)) continue;
-    const source = world && world[shoulder] && world[hip] && world[ankle] ? world : image;
-    values.push(angleAt3D(source[shoulder], source[hip], source[ankle]));
-  }
-  return mean(values);
 }
 
 /* ---------------------------------------------------------------- signals */
@@ -182,13 +169,16 @@ export interface Signals {
   hint: string;
   /** 0 = fully extended/top, 1 = bottom. Values may overshoot; the meter clamps. */
   progress: number | null;
+  /** Elbow angle in degrees, averaged over the visible arms. */
   angle: number | null;
-  /** How far shoulders are above the hands, as a fraction of shoulder width. */
+  /** Nose-to-hands distance in shoulder widths: how far the head travelled. */
   drop: number | null;
-  plank: number | null;
   calibrating: boolean;
   /** True when the pose is missing, so the last state may be held briefly. */
   trackingLoss: boolean;
+  /** Push-ups: arms and head both show a real share of the movement. */
+  gate?: boolean;
+  calibration?: PushupCalibration | null;
 }
 
 export interface PushupCalibration {
@@ -198,173 +188,254 @@ export interface PushupCalibration {
   dropBottom: number;
 }
 
-const CALIBRATION_MS = 1000;
-const CALIBRATION_SPREAD = 14;
+export interface DepthLevel {
+  id: PushupDepth;
+  label: string;
+  /** Share of your own movement range that counts as "down". */
+  progress: number;
+  /** Elbow angle that has to be reached as well. */
+  elbow: number;
+  hint: string;
+}
+
+/** `types.ts` holds the id, so the choice can be stored as plain JSON. */
+export const PUSHUP_DEPTHS: Record<PushupDepth, DepthLevel> = {
+  easy: { id: "easy", label: "Leicht", progress: 0.45, elbow: 125, hint: "Halbe Liegestütze reichen." },
+  normal: { id: "normal", label: "Normal", progress: 0.65, elbow: 100, hint: "Brust deutlich Richtung Boden." },
+  strict: { id: "strict", label: "Streng", progress: 0.85, elbow: 90, hint: "Fast bis zum Boden." },
+};
+
+const CALIBRATION_MS = 600;
+const CALIBRATION_SPREAD = 28;
+const CALIBRATION_GIVE_UP_MS = 3000;
+/** Fallback when nobody holds still: ordinary values instead of waiting. */
+const DEFAULT_ELBOW_TOP = 165;
+const DEFAULT_DROP_TOP = 0.55;
+/** The head is the bigger half of a push-up: the body travels, the arms bend. */
+const HEAD_SHARE = 0.6;
+/** Each signal has to show this share itself, so one alone cannot fake a rep. */
+const MIN_SIGNAL = 0.3;
+const TOP_WINDOW_MS = 1500;
+/** Only a real rep teaches the bottom; a half dip changes nothing. */
+const DIP_MIN_PROGRESS = 0.6;
 
 /**
- * Push-ups are counted from two independent signals, and both have to agree:
- * the elbow has to bend AND the shoulders have to actually travel down towards
- * the hands. Bending your arms in the air, kneeling, or sagging your hips
- * cannot satisfy both.
+ * Push-ups are counted from the arms and the head only, both in the picture:
+ * the elbow has to bend AND the head has to travel down towards the hands.
+ * Legs, hips and the plank line are deliberately ignored — from the front the
+ * pose model guesses them, and a sagging hip is not what makes a push-up.
  */
 export class PushupAnalyzer {
   private elbowFilter = new OneEuroFilter(3.5, 0.12);
   private dropFilter = new OneEuroFilter(2.5, 0.15);
-  private calStartedAt: number | null = null;
+  private calWindowStart: number | null = null;
+  private calFirstStart: number | null = null;
   private calElbow: number[] = [];
   private calDrop: number[] = [];
+  private topSamples: { time: number; elbow: number; drop: number }[] = [];
+  private dipElbow = Number.POSITIVE_INFINITY;
+  private dipDrop = Number.POSITIVE_INFINITY;
+  private dipProgress = 0;
+  private dips: { elbow: number; drop: number }[] = [];
   private wristHistory: { time: number; y: number }[] = [];
   private shoulderHistory: { time: number; y: number }[] = [];
   calibration: PushupCalibration | null = null;
 
   resetCalibration(): void {
     this.calibration = null;
-    this.calStartedAt = null;
+    this.calWindowStart = null;
+    this.calFirstStart = null;
     this.calElbow = [];
     this.calDrop = [];
+    this.topSamples = [];
+    this.dips = [];
+    this.resetDip();
+    this.wristHistory = [];
+    this.shoulderHistory = [];
     this.elbowFilter.reset();
     this.dropFilter.reset();
   }
 
-  update(image: Landmark[] | undefined, world: Landmark[] | undefined, nowMs: number): Signals {
+  /** `world` is ignored on purpose: depth is too noisy from the front. */
+  update(image: Landmark[] | undefined, _world: Landmark[] | undefined, nowMs: number): Signals {
     const empty: Signals = {
       ok: false,
       hint: "Ins Bild kommen",
       progress: null,
       angle: null,
       drop: null,
-      plank: null,
       calibrating: this.calibration === null,
       trackingLoss: true,
     };
-    if (!image || image.length < 33 || !world || world.length < 33) return empty;
-
+    if (!image || image.length < 33) return empty;
     if (!isVisible(image[11]) || !isVisible(image[12])) {
       return { ...empty, hint: "Schultern ins Bild" };
     }
-    const handsVisible = isVisible(image[15]) || isVisible(image[16]);
-    if (!handsVisible) {
-      return { ...empty, hint: "Hände ins Bild" };
-    }
-    if (bodySize(image) < 0.04) {
+    if (shoulderWidth(image) < 0.03) {
       return { ...empty, hint: "Komm näher an die Kamera" };
     }
+    if (!isVisible(image[0])) {
+      return { ...empty, hint: "Kopf ins Bild" };
+    }
 
-    const rawElbow = averageJointAngle(image, world, ELBOWS);
+    const rawElbow = averageElbowAngle(image);
     if (rawElbow === null) {
       return { ...empty, hint: "Arme und Hände ins Bild" };
     }
-    const rawDrop = shoulderDrop(image, world);
+    const rawDrop = headDrop(image);
     if (rawDrop === null) {
-      return { ...empty, hint: "Hände auf den Boden" };
+      return { ...empty, hint: "Hände ins Bild" };
     }
 
     const elbow = this.elbowFilter.filter(rawElbow, nowMs);
     const drop = this.dropFilter.filter(rawDrop, nowMs);
+    const base: Signals = {
+      ok: true,
+      hint: "",
+      progress: null,
+      angle: Math.round(elbow),
+      drop,
+      calibrating: this.calibration === null,
+      trackingLoss: false,
+      gate: true,
+      calibration: this.calibration,
+    };
 
-    const plank = plankAngle(image, world);
-    const handsMoving = this.handsMoveWithBody(image, nowMs);
-
-    if (plank !== null && plank < 150) {
-      return {
-        ok: false,
-        hint: "Hüfte in Linie – Po nicht hängen lassen",
-        progress: null,
-        angle: Math.round(elbow),
-        drop,
-        plank,
-        calibrating: this.calibration === null,
-        trackingLoss: false,
-      };
-    }
-    if (plank === null && handsMoving) {
-      return {
-        ok: false,
-        hint: "Hände bleiben am Boden",
-        progress: null,
-        angle: Math.round(elbow),
-        drop,
-        plank,
-        calibrating: this.calibration === null,
-        trackingLoss: false,
-      };
+    if (this.handsMoveWithBody(image, nowMs)) {
+      return { ...base, ok: false, hint: "Hände bleiben am Boden" };
     }
 
     if (!this.calibration) {
-      const done = this.collectCalibration(elbow, drop, nowMs);
-      if (done) return this.measure(elbow, drop, plank);
-      return {
-        ok: true,
-        hint: "Oben ruhig halten – kalibriert",
-        progress: null,
-        angle: Math.round(elbow),
-        drop,
-        plank,
-        calibrating: true,
-        trackingLoss: false,
-      };
+      if (this.collectCalibration(elbow, drop, nowMs) === "pending") {
+        return { ...base, hint: "Oben ruhig halten" };
+      }
     }
-
-    return this.measure(elbow, drop, plank);
+    return this.measure(elbow, drop, nowMs);
   }
 
-  private collectCalibration(elbow: number, drop: number, nowMs: number): boolean {
-    if (this.calStartedAt === null) {
-      this.calStartedAt = nowMs;
+  /**
+   * 0.6 s at the top is enough. A little wobble is fine; if it still does not
+   * settle after 3 s, ordinary values take over so nothing hangs.
+   */
+  private collectCalibration(elbow: number, drop: number, nowMs: number): "pending" | "ready" {
+    if (this.calWindowStart === null) {
+      this.calWindowStart = nowMs;
+      if (this.calFirstStart === null) this.calFirstStart = nowMs;
       this.calElbow = [];
       this.calDrop = [];
     }
     this.calElbow.push(elbow);
     this.calDrop.push(drop);
+    if (nowMs - this.calWindowStart < CALIBRATION_MS) return "pending";
 
-    if (nowMs - this.calStartedAt < CALIBRATION_MS) return false;
-
-    const spread = Math.max(...this.calElbow) - Math.min(...this.calElbow);
     const dropTop = median(this.calDrop);
-    if (spread > CALIBRATION_SPREAD || dropTop < 0.2) {
-      // Still moving, or hands not clearly below the shoulders: start over.
-      this.calStartedAt = null;
-      return false;
+    if (spread(this.calElbow) <= CALIBRATION_SPREAD && dropTop >= 0.2) {
+      this.startCalibration(median(this.calElbow), dropTop);
+      return "ready";
     }
-
-    const elbowTop = median(this.calElbow);
-    this.calibration = {
-      elbowTop,
-      elbowDown: Math.min(120, Math.max(55, elbowTop - 55)),
-      dropTop,
-      dropBottom: Math.max(0.05, dropTop * 0.35),
-    };
-    return true;
+    if (nowMs - (this.calFirstStart ?? nowMs) >= CALIBRATION_GIVE_UP_MS) {
+      this.startCalibration(DEFAULT_ELBOW_TOP, DEFAULT_DROP_TOP);
+      return "ready";
+    }
+    // Too much movement: look at a fresh window, still inside the 3 s budget.
+    this.calWindowStart = null;
+    return "pending";
   }
 
-  private measure(elbow: number, drop: number, plank: number | null): Signals {
+  private startCalibration(elbowTop: number, dropTop: number): void {
+    this.calibration = {
+      elbowTop,
+      elbowDown: Math.max(40, elbowTop - 100),
+      dropTop,
+      dropBottom: Math.max(0.05, dropTop * 0.45),
+    };
+    this.dips = [];
+    this.resetDip();
+  }
+
+  private resetDip(): void {
+    this.dipElbow = Number.POSITIVE_INFINITY;
+    this.dipDrop = Number.POSITIVE_INFINITY;
+    this.dipProgress = 0;
+  }
+
+  private measure(elbow: number, drop: number, nowMs: number): Signals {
     const calibration = this.calibration;
     if (!calibration) {
       return {
         ok: true,
-        hint: "Oben ruhig halten – kalibriert",
+        hint: "Oben ruhig halten",
         progress: null,
         angle: Math.round(elbow),
         drop,
-        plank,
         calibrating: true,
         trackingLoss: false,
       };
     }
-    const elbowProgress =
-      (calibration.elbowTop - elbow) / Math.max(8, calibration.elbowTop - calibration.elbowDown);
-    const dropProgress =
-      (calibration.dropTop - drop) / Math.max(0.05, calibration.dropTop - calibration.dropBottom);
+    const arm = clamp01(
+      (calibration.elbowTop - elbow) / Math.max(12, calibration.elbowTop - calibration.elbowDown),
+    );
+    const head = clamp01(
+      (calibration.dropTop - drop) / Math.max(0.06, calibration.dropTop - calibration.dropBottom),
+    );
+    const progress = HEAD_SHARE * head + (1 - HEAD_SHARE) * arm;
+    this.learn(elbow, drop, progress, nowMs);
     return {
       ok: true,
       hint: "",
-      progress: Math.min(elbowProgress, dropProgress),
+      progress,
       angle: Math.round(elbow),
       drop,
-      plank,
       calibrating: false,
       trackingLoss: false,
+      gate: arm >= MIN_SIGNAL && head >= MIN_SIGNAL,
+      calibration: this.calibration,
     };
+  }
+
+  /**
+   * The thresholds follow your own movement: the highest values of the last
+   * seconds are "up", the mean of the deepest points of the last three proper
+   * reps is "down". Both glide, so no fixed range has to fit everybody.
+   */
+  private learn(elbow: number, drop: number, progress: number, nowMs: number): void {
+    const calibration = this.calibration;
+    if (!calibration) return;
+
+    this.topSamples.push({ time: nowMs, elbow, drop });
+    while (this.topSamples.length > 2 && nowMs - this.topSamples[0].time > TOP_WINDOW_MS) {
+      this.topSamples.shift();
+    }
+
+    if (progress < 0.2) {
+      const topElbow = Math.max(...this.topSamples.map((sample) => sample.elbow));
+      const topDrop = Math.max(...this.topSamples.map((sample) => sample.drop));
+      calibration.elbowTop += 0.12 * (topElbow - calibration.elbowTop);
+      calibration.dropTop += 0.12 * (topDrop - calibration.dropTop);
+      calibration.elbowTop = Math.max(calibration.elbowTop, calibration.elbowDown + 25);
+      calibration.dropTop = Math.max(calibration.dropTop, calibration.dropBottom + 0.08);
+    }
+
+    if (progress > 0.35) {
+      this.dipElbow = Math.min(this.dipElbow, elbow);
+      this.dipDrop = Math.min(this.dipDrop, drop);
+      this.dipProgress = Math.max(this.dipProgress, progress);
+      return;
+    }
+
+    if (progress < 0.2 && this.dipProgress > 0) {
+      if (this.dipProgress >= DIP_MIN_PROGRESS) {
+        this.dips.push({ elbow: this.dipElbow, drop: this.dipDrop });
+        if (this.dips.length > 3) this.dips.shift();
+        const bottomElbow = mean(this.dips.map((sample) => sample.elbow)) ?? calibration.elbowDown;
+        const bottomDrop = mean(this.dips.map((sample) => sample.drop)) ?? calibration.dropBottom;
+        calibration.elbowDown += 0.25 * (bottomElbow - calibration.elbowDown);
+        calibration.dropBottom += 0.25 * (bottomDrop - calibration.dropBottom);
+        calibration.elbowDown = Math.min(Math.max(25, calibration.elbowDown), calibration.elbowTop - 25);
+        calibration.dropBottom = Math.min(Math.max(0.02, calibration.dropBottom), calibration.dropTop * 0.85);
+      }
+      this.resetDip();
+    }
   }
 
   /**
@@ -393,24 +464,52 @@ function spread(values: number[]): number {
   return Math.max(...values) - Math.min(...values);
 }
 
-/**
- * Shoulder-to-hand distance measured vertically, divided by shoulder width.
- * World landmarks are true metres, so this does not care how far the phone is
- * or how big the person looks. Falls back to the picture when the model only
- * gives 2D.
- */
-function shoulderDrop(image: Landmark[], world: Landmark[]): number | null {
-  const worldShoulders = midPoint(world[11], world[12]);
-  const worldWrist = midPoint(world[15], world[16]);
-  const width = world[11] && world[12] ? distance3(world[11], world[12]) : 0;
-  if (worldShoulders && worldWrist && width > 0.12) {
-    return Math.abs(worldShoulders.y - worldWrist.y) / width;
+/** Angle at the elbow, from the picture. Depth is only used when it is believable. */
+function elbowAngle(image: Landmark[], side: [number, number, number]): number | null {
+  const [a, b, c] = side;
+  if (!isVisible(image[a]) || !isVisible(image[b]) || !isVisible(image[c])) return null;
+  const p = image[a];
+  const q = image[b];
+  const r = image[c];
+  const zs = [p.z, q.z, r.z];
+  const zPlausible =
+    zs.every((z) => Number.isFinite(z) && Math.abs(z) < 1.5) &&
+    Math.max(...zs) - Math.min(...zs) < 0.5;
+  return zPlausible ? angleAt3D(p, q, r) : angleAt2D(p, q, r);
+}
+
+/** Mean over the arms that are actually visible; one arm is enough. */
+function averageElbowAngle(image: Landmark[]): number | null {
+  const values: number[] = [];
+  for (const side of ELBOWS) {
+    const value = elbowAngle(image, side);
+    if (value !== null) values.push(value);
   }
-  const shoulders = midPoint(image[11], image[12]);
-  const wrist = midPoint(image[15], image[16]);
-  const imageWidth = image[11] && image[12] ? Math.hypot(image[11].x - image[12].x, image[11].y - image[12].y) : 0;
-  if (!shoulders || !wrist || imageWidth < 0.02) return null;
-  return Math.abs(shoulders.y - wrist.y) / imageWidth;
+  return mean(values);
+}
+
+/** Shoulder width in the picture: the ruler every other distance is divided by. */
+function shoulderWidth(image: Landmark[]): number {
+  if (!image[11] || !image[12]) return 0;
+  return Math.hypot(image[11].x - image[12].x, image[11].y - image[12].y);
+}
+
+/** Middle of the hands, using whichever ones are visible. */
+function wristMid(image: Landmark[]): Landmark | null {
+  const left = isVisible(image[15]) ? image[15] : undefined;
+  const right = isVisible(image[16]) ? image[16] : undefined;
+  if (left && right) return midPoint(left, right);
+  return left ?? right ?? null;
+}
+
+/** How far the head dropped: nose to hands, measured in shoulder widths. */
+function headDrop(image: Landmark[]): number | null {
+  const nose = image[0];
+  const width = shoulderWidth(image);
+  if (!isVisible(nose) || width < 0.03) return null;
+  const wrist = wristMid(image);
+  if (!wrist) return null;
+  return Math.abs(nose.y - wrist.y) / width;
 }
 
 /** Squats and pull-ups: one joint angle, fixed thresholds as before. */
@@ -431,7 +530,6 @@ export class AngleAnalyzer {
       progress: null,
       angle: null,
       drop: null,
-      plank: null,
       calibrating: false,
       trackingLoss: true,
     };
@@ -461,7 +559,6 @@ export class AngleAnalyzer {
       progress: (range.up - smooth) / span,
       angle: Math.round(smooth),
       drop: null,
-      plank: null,
       calibrating: false,
       trackingLoss: false,
     };
@@ -486,10 +583,12 @@ export interface CounterOutput {
   /** Transient message such as "Too shallow — not counted". */
   notice: string;
   calibrating: boolean;
+  /** Push-ups only: what "up" and "down" currently mean. */
+  calibration: PushupCalibration | null;
 }
 
-/** How far down counts as "bottom", per activity, in progress units. */
-const DOWN_AT: Record<ActivityId, number> = { pushup: 0.85, squat: 1, pullup: 1 };
+/** How far down counts as "bottom"; push-ups follow the chosen depth instead. */
+const DOWN_AT: Record<ActivityId, number> = { pushup: 0.45, squat: 1, pullup: 1 };
 const UP_AT: Record<ActivityId, number> = { pushup: 0.3, squat: 0, pullup: 0 };
 /** A rep needs the bottom seen in at least two frames — fast reps still count. */
 const MIN_BOTTOM_FRAMES = 2;
@@ -497,7 +596,7 @@ const MIN_REP_GAP_MS = 400;
 /** Hints survive brief tracking dropouts; only 1.5 s drops the half rep. */
 const BRIDGE_MS = 1500;
 /** Peaking in this band without reaching the bottom = a rep that didn't happen. */
-const SHALLOW_AT = 0.5;
+const SHALLOW_AT: Record<ActivityId, number> = { pushup: 0.25, squat: 0.5, pullup: 0.5 };
 const NOTICE_MS = 1600;
 
 export const PROMPTS: Record<ActivityId, { top: string; bottom: string; start: string }> = {
@@ -558,8 +657,16 @@ export class RepEngine {
   private shallowPeak = 0;
   private notice = "";
   private noticeUntil = 0;
+  private depth: PushupDepth;
 
-  constructor(private readonly activity: ActivityId) {}
+  constructor(private readonly activity: ActivityId, depth: PushupDepth = "easy") {
+    this.depth = depth;
+  }
+
+  /** Switches the depth live, without restarting the camera. */
+  setDepth(depth: PushupDepth): void {
+    this.depth = depth;
+  }
 
   update(signals: Signals, nowMs: number): CounterOutput {
     if (!signals.ok || signals.progress === null) {
@@ -583,12 +690,11 @@ export class RepEngine {
     this.lastProgress = signals.progress;
 
     const progress = signals.progress;
-    const down = DOWN_AT[this.activity];
     const up = UP_AT[this.activity];
     const meter = Math.round(Math.max(0, Math.min(100, progress * 100)));
     this.lastMeter = meter;
 
-    if (progress >= down) {
+    if (this.isDeep(progress, signals)) {
       if (this.phase !== "bottom") {
         this.phase = "bottom";
         this.bottomFrames = 1;
@@ -609,7 +715,7 @@ export class RepEngine {
       this.bottomFrames = 0;
     } else if (progress <= up) {
       if (this.phase === "unknown") this.armed = true;
-      if (this.shallowPeak >= SHALLOW_AT) {
+      if (this.shallowPeak >= SHALLOW_AT[this.activity]) {
         this.notice = "Zu flach – nicht gezählt";
         this.noticeUntil = nowMs + NOTICE_MS;
       }
@@ -629,6 +735,18 @@ export class RepEngine {
     this.noticeUntil = 0;
   }
 
+  /**
+   * Down means: far enough for the chosen depth, both signals moving, and the
+   * elbow really bent. The last part stops a nodding head from counting.
+   */
+  private isDeep(progress: number, signals: Signals): boolean {
+    if (signals.gate === false) return false;
+    if (this.activity !== "pushup") return progress >= DOWN_AT[this.activity];
+    const level = PUSHUP_DEPTHS[this.depth];
+    if (progress < level.progress) return false;
+    return signals.angle === null || signals.angle <= level.elbow;
+  }
+
   private output(signals: Signals, nowMs: number, meter: number | null): CounterOutput {
     const words = PROMPTS[this.activity];
     const prompt = this.phase === "bottom" ? words.bottom : this.phase === "top" ? words.top : words.start;
@@ -644,6 +762,7 @@ export class RepEngine {
       prompt: signals.hint || prompt,
       notice: nowMs < this.noticeUntil ? this.notice : "",
       calibrating: signals.calibrating,
+      calibration: signals.calibration ?? null,
     };
   }
 }
@@ -655,9 +774,13 @@ export class RepSession {
   readonly engine: RepEngine;
   private analyzer: PushupAnalyzer | AngleAnalyzer;
 
-  constructor(activity: ActivityId) {
-    this.engine = new RepEngine(activity);
+  constructor(activity: ActivityId, depth: PushupDepth = "easy") {
+    this.engine = new RepEngine(activity, depth);
     this.analyzer = activity === "pushup" ? new PushupAnalyzer() : new AngleAnalyzer(activity);
+  }
+
+  setDepth(depth: PushupDepth): void {
+    this.engine.setDepth(depth);
   }
 
   get reps(): number {

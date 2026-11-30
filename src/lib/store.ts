@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ActivityId, AppGroup, AppState, DayRecord, Settings } from "./types";
+import type { ActivityId, AppGroup, AppState, DayRecord, PushupDepth, Settings } from "./types";
 
 const STORAGE_KEY = "social-media-killer/v2";
 
@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: Settings = {
   perRep: { pushup: 5, squat: 3, pullup: 5 },
   maxDebt: 90,
   breakEvery: 10,
+  pushupDepth: "easy",
   groups: [
     {
       id: "social",
@@ -102,6 +103,10 @@ function load(): AppState {
         budget: clampNum(settings.budget, base.settings.budget, 5, 1440),
         maxDebt: clampNum(settings.maxDebt, base.settings.maxDebt, 0, 600),
         breakEvery: clampNum(settings.breakEvery, base.settings.breakEvery, 0, 60),
+        pushupDepth:
+          settings.pushupDepth === "normal" || settings.pushupDepth === "strict"
+            ? settings.pushupDepth
+            : base.settings.pushupDepth,
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -263,6 +268,7 @@ export interface SettingsPatch {
   budget?: number;
   maxDebt?: number;
   breakEvery?: number;
+  pushupDepth?: PushupDepth;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }

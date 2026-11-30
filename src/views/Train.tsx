@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CameraTrainer } from "../components/CameraTrainer";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
-import { addReps, todayOf, useApp } from "../lib/store";
+import { addReps, todayOf, updateSettings, useApp } from "../lib/store";
 import { guardDebug, isNativeApp, openLastBlockedApp } from "../lib/guard";
 
 const ACTIVITY_KEY = "smk.lastActivity";
@@ -82,6 +82,8 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
       <CameraTrainer
         activity={activity}
         rate={rate}
+        depth={state.settings.pushupDepth}
+        onDepth={(pushupDepth) => updateSettings({ pushupDepth })}
         onRep={award}
         onPick={pickActivity}
         onEnd={() => {

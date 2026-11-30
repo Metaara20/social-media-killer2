@@ -1,5 +1,8 @@
 export type ActivityId = "pushup" | "squat" | "pullup";
 
+/** How far a push-up has to go before it counts. */
+export type PushupDepth = "easy" | "normal" | "strict";
+
 export interface ActivityDef {
   id: ActivityId;
   label: string;
@@ -54,6 +57,8 @@ export interface Settings {
   maxDebt: number;
   /** Breathe-reminder interval in minutes during a session. 0 = off. */
   breakEvery: number;
+  /** Push-up depth that counts as a repetition. */
+  pushupDepth: PushupDepth;
   /** Watched apps, grouped, each group with its own daily limit. */
   groups: AppGroup[];
 }

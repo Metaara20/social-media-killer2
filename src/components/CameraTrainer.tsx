@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DrawingUtils, PoseLandmarker } from "@mediapipe/tasks-vision";
-import { RepSession, type Landmark } from "../lib/counting";
+import {
+  PUSHUP_DEPTHS,
+  RepSession,
+  type Landmark,
+  type Phase,
+  type PushupCalibration,
+} from "../lib/counting";
 import { getPoseLandmarker, type PosePrecision } from "../lib/pose";
-import { ACTIVITIES, type ActivityDef, type ActivityId } from "../lib/types";
+import { ACTIVITIES, type ActivityDef, type ActivityId, type PushupDepth } from "../lib/types";
 
 interface Props {
   activity: ActivityDef;
   /** Minutes one rep is worth, so the HUD can show what is being earned. */
   rate: number;
+  /** How deep a push-up has to go; can be switched while training. */
+  depth: PushupDepth;
+  onDepth: (depth: PushupDepth) => void;
   onRep: (reps: number) => void;
   /** X in the corner: the session is over, the caller shows the summary. */
   onEnd: () => void;
@@ -78,7 +87,7 @@ function repWord(reps: number): string {
  * this component only feeds it frames, speaks, and draws the numbers large
  * enough to read from a metre away.
  */
-export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
+export function CameraTrainer({ activity, rate, depth, onDepth, onRep, onEnd, onPick }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sessionRef = useRef<RepSession | null>(null);
@@ -103,11 +112,30 @@ export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
     prompt: "Such die Kamera",
     notice: "",
     calibrating: activity.id === "pushup",
+    phase: "unknown" as Phase,
+    progress: null as number | null,
+    calibration: null as PushupCalibration | null,
   });
+  const wasCalibrating = useRef(hud.calibrating);
+  const [calibrated, setCalibrated] = useState(false);
 
   useEffect(() => {
     repHandler.current = onRep;
   }, [onRep]);
+
+  // Depth changes take effect immediately; the camera keeps running.
+  useEffect(() => {
+    sessionRef.current?.setDepth(depth);
+  }, [depth]);
+
+  useEffect(() => {
+    const was = wasCalibrating.current;
+    wasCalibrating.current = hud.calibrating;
+    if (!was || hud.calibrating || activity.id !== "pushup") return;
+    setCalibrated(true);
+    const timer = setTimeout(() => setCalibrated(false), 2200);
+    return () => clearTimeout(timer);
+  }, [hud.calibrating, activity.id]);
 
   useEffect(() => {
     speechRef.current = speech;
@@ -194,7 +222,7 @@ export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
     let lastVideoTime = -1;
     let lastHudAt = 0;
     let seenReps = 0;
-    const session = new RepSession(activity.id);
+    const session = new RepSession(activity.id, depth);
     sessionRef.current = session;
     const startedAt = performance.now();
 
@@ -286,6 +314,9 @@ export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
               prompt: output.prompt,
               notice: output.notice,
               calibrating: output.calibrating,
+              phase: output.phase,
+              progress: output.progress,
+              calibration: output.calibration,
             });
           }
         };
@@ -402,6 +433,7 @@ export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
             {hud.ok ? hud.prompt : hud.prompt || hud.hint}
           </div>
           {hud.notice && <div className="train-notice">{hud.notice}</div>}
+          {calibrated && activity.id === "pushup" && <div className="train-calibrated">Kalibriert ✓</div>}
 
           <div className="train-hud">
             <div className="train-reps" key={hud.reps}>
@@ -415,12 +447,35 @@ export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
               />
             </div>
             <div className="train-meter-label">Tiefe</div>
+            {activity.id === "pushup" && (
+              <div className="train-depth">
+                {(Object.keys(PUSHUP_DEPTHS) as PushupDepth[]).map((id) => (
+                  <button
+                    key={id}
+                    className={`train-depth-chip ${depth === id ? "active" : ""}`}
+                    onClick={() => onDepth(id)}
+                    aria-pressed={depth === id}
+                  >
+                    {PUSHUP_DEPTHS[id].label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {debug && (
             <div className="camera-debug">
-              <span>Winkel {hud.angle ?? "–"}°</span>
-              <span>Tiefe {hud.drop !== null ? hud.drop.toFixed(2) : "–"}</span>
+              <span>Ellbogen {hud.angle ?? "–"}°</span>
+              <span>Kopf {hud.drop !== null ? hud.drop.toFixed(2) : "–"}</span>
+              <span>Fortschritt {hud.progress !== null ? Math.round(hud.progress * 100) : "–"}%</span>
+              <span>Phase {hud.phase}</span>
+              <span>
+                Kalibrierung{" "}
+                {hud.calibration
+                  ? `${Math.round(hud.calibration.elbowTop)}° / ${Math.round(hud.calibration.elbowDown)}°`
+                  : "–"}
+              </span>
+              <span>Tiefe {PUSHUP_DEPTHS[depth].label}</span>
               <span>{hud.ok ? (hud.calibrating ? "kalibriert" : "erkannt") : "kein Signal"}</span>
             </div>
           )}

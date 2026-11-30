@@ -159,13 +159,10 @@ public class GuardService extends Service {
         if (borrowed + minutes > maxDebt) return false;
         try {
             JSONObject reported = reportedByDay(store);
-            int legacy = store.getInt("reported", 0);
-            if (legacy > 0) addReported(reported, store.getString("reportedDay", dayKey()), legacy);
             addReported(reported, dayKey(), minutes);
             store.edit()
                     .putInt("borrowTotal", borrowed + minutes)
                     .putString("reportedByDay", reported.toString())
-                    .remove("reported")
                     .apply();
             overlayDirty = true;
             return true;
@@ -199,8 +196,6 @@ public class GuardService extends Service {
         SharedPreferences store = prefs(context);
         rollover(store);
         JSONObject map = reportedByDay(store);
-        int legacy = store.getInt("reported", 0);
-        if (legacy > 0) addReported(map, store.getString("reportedDay", dayKey()), legacy);
 
         JSArray entries = new JSArray();
         int total = 0;
@@ -220,8 +215,7 @@ public class GuardService extends Service {
         }
 
         SharedPreferences.Editor editor = store.edit()
-                .putString("reportedByDay", "{}")
-                .remove("reported");
+                .putString("reportedByDay", "{}");
         if (fromEarlierDay) editor.putInt("debtCarry", 0);
         editor.apply();
 
@@ -293,9 +287,30 @@ public class GuardService extends Service {
         context.stopService(new Intent(context, GuardService.class));
     }
 
+    /** Padded, so the ledger's yyyy-mm-dd keys accept it. */
     private static String dayKey() {
         Calendar now = Calendar.getInstance();
-        return now.get(Calendar.YEAR) + "-" + (now.get(Calendar.MONTH) + 1) + "-" + now.get(Calendar.DAY_OF_MONTH);
+        return dayKeyOf(now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH));
+    }
+
+    private static String dayKeyOf(int year, int month, int day) {
+        return String.format(java.util.Locale.ROOT, "%04d-%02d-%02d", year, month, day);
+    }
+
+    /** Builds before this one wrote 2026-1-5; the ledger only knows 2026-01-05. */
+    static String normalizeDay(String day) {
+        if (day == null) return "";
+        String trimmed = day.trim();
+        String[] parts = trimmed.split("-");
+        if (parts.length != 3) return trimmed;
+        try {
+            return dayKeyOf(
+                    Integer.parseInt(parts[0]),
+                    Integer.parseInt(parts[1]),
+                    Integer.parseInt(parts[2]));
+        } catch (NumberFormatException error) {
+            return trimmed;
+        }
     }
 
     private static long startOfDay() {
@@ -413,10 +428,25 @@ public class GuardService extends Service {
         return groups;
     }
 
-    /** Unreported borrows, keyed by the day they happened. */
+    /**
+     * Unreported borrows, keyed by the day they happened. Older builds wrote
+     * days like 2026-1-5; those keys are turned into 2026-01-05 here, because
+     * the ledger refuses anything else and would drop the minutes.
+     */
     private static JSONObject reportedByDay(SharedPreferences store) {
         try {
-            return new JSONObject(store.getString("reportedByDay", "{}"));
+            JSONObject raw = new JSONObject(store.getString("reportedByDay", "{}"));
+            JSONObject tidy = new JSONObject();
+            java.util.Iterator<String> keys = raw.keys();
+            boolean changed = false;
+            while (keys.hasNext()) {
+                String day = keys.next();
+                String normal = normalizeDay(day);
+                if (!normal.equals(day)) changed = true;
+                addReported(tidy, normal, Math.max(0, raw.optInt(day, 0)));
+            }
+            if (changed) store.edit().putString("reportedByDay", tidy.toString()).apply();
+            return tidy;
         } catch (Exception error) {
             return new JSONObject();
         }
@@ -438,8 +468,10 @@ public class GuardService extends Service {
      * them and book them on the day they were made.
      */
     private static void rollover(SharedPreferences store) {
+        // First the leftovers of older builds, so they are not lost with the day.
+        migrateLegacy(store);
         String today = dayKey();
-        if (today.equals(store.getString("day", ""))) return;
+        if (today.equals(normalizeDay(store.getString("day", "")))) return;
         int borrowed = Math.max(0, store.getInt("borrowTotal", 0));
         store.edit()
                 .putString("day", today)
@@ -447,9 +479,43 @@ public class GuardService extends Service {
                 .putInt("borrowTotal", 0)
                 .putInt("bonus", 0)
                 .putInt("carry", 0)
-                .putString("extra", "{}")
                 .apply();
         overlayDirty = true;
+    }
+
+    /**
+     * Older builds kept one unreported counter and an `extra` pot that only
+     * counted for today. Both are moved over in place when the app updates: the
+     * counter becomes a dated borrow (so the ledger books it on the day it
+     * happened and nothing is paid twice), the pot is dropped because
+     * `borrowTotal` already grants the same minutes.
+     */
+    private static void migrateLegacy(SharedPreferences store) {
+        int legacy = store.getInt("reported", 0);
+        String extra = store.getString("extra", "");
+        if (legacy <= 0 && (extra == null || extra.isEmpty())) return;
+        SharedPreferences.Editor editor = store.edit();
+        if (legacy > 0) {
+            JSONObject reported = reportedByDay(store);
+            addReported(reported, legacyDay(store), legacy);
+            editor.putString("reportedByDay", reported.toString());
+        }
+        editor.remove("reported")
+                .remove("reportedDay")
+                .remove("extra")
+                .apply();
+    }
+
+    /**
+     * The day a legacy borrow was written on. The app stored it next to the
+     * counter when it knew it; otherwise the guard's last rollover day is still
+     * the day the minutes were borrowed.
+     */
+    private static String legacyDay(SharedPreferences store) {
+        String reported = normalizeDay(store.getString("reportedDay", ""));
+        if (!reported.isEmpty()) return reported;
+        String rolled = normalizeDay(store.getString("day", ""));
+        return rolled.isEmpty() ? dayKey() : rolled;
     }
 
     private boolean screenAwake() {

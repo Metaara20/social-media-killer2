@@ -1651,6 +1651,48 @@ input[type="range"]::-moz-range-thumb {
   color: rgba(255, 255, 255, 0.6);
 }
 
+.train-calibrated {
+  position: absolute;
+  z-index: 3;
+  top: calc(128px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(10, 10, 11, 0.6);
+  border: 1px solid rgba(200, 250, 75, 0.45);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--lime);
+  white-space: nowrap;
+  animation: pop 0.2s ease;
+}
+
+.train-depth {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+  pointer-events: auto;
+}
+
+.train-depth-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(10, 10, 11, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.train-depth-chip.active {
+  color: var(--bg);
+  background: var(--lime);
+  border-color: var(--lime);
+}
+
 .train-loading {
   position: absolute;
   inset: 0;
