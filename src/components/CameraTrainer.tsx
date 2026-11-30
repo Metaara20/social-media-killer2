@@ -18,6 +18,8 @@ interface Props {
   depth: PushupDepth;
   onDepth: (depth: PushupDepth) => void;
   onRep: (reps: number) => void;
+  /** Minutes left in the guard's account, so a rep can show the new balance. */
+  leftNow?: number | null;
   /** X in the corner: the session is over, the caller shows the summary. */
   onEnd: () => void;
   onPick: (id: ActivityId) => void;
@@ -87,7 +89,7 @@ function repWord(reps: number): string {
  * this component only feeds it frames, speaks, and draws the numbers large
  * enough to read from a metre away.
  */
-export function CameraTrainer({ activity, rate, depth, onDepth, onRep, onEnd, onPick }: Props) {
+export function CameraTrainer({ activity, rate, depth, onDepth, onRep, leftNow, onEnd, onPick }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sessionRef = useRef<RepSession | null>(null);
@@ -439,7 +441,10 @@ export function CameraTrainer({ activity, rate, depth, onDepth, onRep, onEnd, on
             <div className="train-reps" key={hud.reps}>
               {hud.reps}
             </div>
-            <div className="train-earn">+{hud.reps * rate} Min</div>
+            <div className="train-earn">
+              +{hud.reps * rate} Min
+              {leftNow !== null && leftNow !== undefined && <span className="train-now">jetzt {leftNow} Min</span>}
+            </div>
             <div className="train-meter">
               <span
                 className="train-meter-fill"

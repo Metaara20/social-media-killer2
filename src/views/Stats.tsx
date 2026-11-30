@@ -1,9 +1,111 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { daysAgo, emptyDay, useApp } from "../lib/store";
-import { weekdayShort } from "../lib/format";
+import { dateShort, weekdayShort } from "../lib/format";
 import { ACTIVITIES } from "../lib/types";
+import { guardStats, isNativeApp, type GuardDayStat } from "../lib/guard";
 
-export function StatsView() {
+/** What one resisted opening was probably worth, from the app's own average. */
+function savedMinutes(app: { opens: number; resisted: number; used: number }): number {
+  const average = app.opens > 0 ? app.used / app.opens : 2;
+  return Math.round(app.resisted * Math.max(1, average));
+}
+
+function GuardStats() {
+  const [days, setDays] = useState<GuardDayStat[] | null>(null);
+  const keys = useMemo(() => Array.from({ length: 7 }, (_, index) => daysAgo(6 - index)), []);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      void guardStats().then((next) => {
+        if (alive) setDays(next);
+      });
+    };
+    load();
+    const id = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const byDay = new Map((days ?? []).map((day) => [day.day, day]));
+  const rows = keys.map((key) => byDay.get(key) ?? { day: key, earned: 0, used: 0, apps: [] });
+  const opens = rows.reduce((sum, day) => sum + day.apps.reduce((inner, app) => inner + app.opens, 0), 0);
+  const resisted = rows.reduce((sum, day) => sum + day.apps.reduce((inner, app) => inner + app.resisted, 0), 0);
+  const saved = rows.reduce(
+    (sum, day) => sum + day.apps.reduce((inner, app) => inner + savedMinutes(app), 0),
+    0,
+  );
+  const earned = rows.reduce((sum, day) => sum + day.earned, 0);
+  const used = rows.reduce((sum, day) => sum + day.used, 0);
+
+  return (
+    <>
+      <div className="stat-tiles">
+        <div className="tile">
+          <b>{opens}</b>
+          <span>Öffnungen diese Woche</span>
+        </div>
+        <div className="tile">
+          <b>{resisted}</b>
+          <span>widerstanden</span>
+        </div>
+        <div className="tile">
+          <b>{saved}</b>
+          <span>Min geschätzt gespart</span>
+        </div>
+      </div>
+
+      <section className="card">
+        <div className="row-between">
+          <span className="label">7 Tage</span>
+          <span className="label dim">
+            +{earned} Min verdient · {used} Min genutzt
+          </span>
+        </div>
+        {[...rows].reverse().map((day) => {
+          const dayOpens = day.apps.reduce((sum, app) => sum + app.opens, 0);
+          const dayResisted = day.apps.reduce((sum, app) => sum + app.resisted, 0);
+          const daySaved = day.apps.reduce((sum, app) => sum + savedMinutes(app), 0);
+          return (
+            <div className="stat-day" key={day.day}>
+              <div className="row-between stat-day-head">
+                <b>{dateShort(day.day)}</b>
+                <span className="label dim">
+                  {day.earned > 0 ? `+${day.earned} Min · ` : ""}
+                  {day.used} Min genutzt
+                </span>
+              </div>
+              {day.apps.length === 0 ? (
+                <p className="tiny">Keine überwachte App geöffnet.</p>
+              ) : (
+                <>
+                  <p className="tiny">
+                    {dayOpens}× geöffnet · {dayResisted}× doch nicht · ~{daySaved} Min gespart
+                  </p>
+                  {day.apps.map((app) => (
+                    <div className="stat-app" key={app.pkg}>
+                      <div className="row-between">
+                        <span>{app.label || app.pkg}</span>
+                        <b>{app.used} Min</b>
+                      </div>
+                      <span className="tiny">
+                        {app.opens}× geöffnet · {app.resisted}× widerstanden · ~{savedMinutes(app)} Min gespart
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </section>
+    </>
+  );
+}
+
+function WebStats() {
   const state = useApp();
   const keys = useMemo(() => Array.from({ length: 7 }, (_, index) => daysAgo(6 - index)), []);
   const rows = keys.map((key) => ({ key, day: state.days[key] ?? emptyDay(key, state.settings.budget) }));
@@ -19,21 +121,14 @@ export function StatsView() {
     (sum, day) => sum + ACTIVITIES.reduce((inner, activity) => inner + day.reps[activity.id], 0),
     0,
   );
-  const trained = allDays.filter((day) =>
-    ACTIVITIES.some((activity) => day.reps[activity.id] > 0),
-  ).length;
+  const trained = allDays.filter((day) => ACTIVITIES.some((activity) => day.reps[activity.id] > 0)).length;
   const lastWeekReps = rows.reduce(
     (sum, row) => sum + ACTIVITIES.reduce((inner, activity) => inner + row.day.reps[activity.id], 0),
     0,
   );
 
   return (
-    <div className="view">
-      <header className="page-head">
-        <h1 className="page-title">Statistik</h1>
-        <p className="page-sub">Sieben Tage Scroll gegen sieben Tage Arbeit.</p>
-      </header>
-
+    <>
       <section className="card">
         <div className="row-between">
           <span className="label">Letzte 7 Tage</span>
@@ -102,6 +197,18 @@ export function StatsView() {
           );
         })}
       </section>
+    </>
+  );
+}
+
+export function StatsView() {
+  return (
+    <div className="view">
+      <header className="page-head">
+        <h1 className="page-title">Statistik</h1>
+        <p className="page-sub">Pro Tag und App: Öffnungen, Widerstand, Zeit.</p>
+      </header>
+      {isNativeApp() ? <GuardStats /> : <WebStats />}
     </div>
   );
 }

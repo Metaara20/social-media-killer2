@@ -18,10 +18,12 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Camera;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
@@ -31,10 +33,13 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -72,7 +77,9 @@ public class GuardService extends Service {
     private static final int BORROW_MINUTES = 15;
 
     private static boolean running = false;
-    /** Set when the wallpaper changed, so an open lock screen is rebuilt. */
+    /** The live service, so a config change can re-evaluate immediately. */
+    private static volatile GuardService instance = null;
+    /** Set when the wallpaper or the account changed, so overlays are rebuilt. */
     private static volatile boolean overlayDirty = false;
 
     /* Snapshot of the last tick, so the app can show what the guard sees. */
@@ -83,6 +90,7 @@ public class GuardService extends Service {
     private static volatile int dbgAllowed = 0;
     private static volatile String dbgOverlay = null;
     private static volatile String dbgGroups = "[]";
+    private static volatile String dbgPause = "";
     private static volatile long dbgAt = 0;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -92,8 +100,17 @@ public class GuardService extends Service {
     private View overlay;
     private String overlayKind;
     private String overlayGroupId;
+    /** quiet / school when the lock is a time window, otherwise null. */
+    private String overlayReason;
     private long lastBreakAt = 0;
     private String lastGroupId = null;
+    private long entryAt = 0;
+    private boolean pauseShownForEntry = false;
+    private long lastPauseAt = 0;
+    private boolean hintFiveShown = false;
+    private boolean hintOneShown = false;
+    private Camera mirrorCamera;
+    private String statsJson = "";
 
     /** One set of apps with one daily limit. */
     private static final class Group {
@@ -119,31 +136,106 @@ public class GuardService extends Service {
     }
 
     /**
-     * The ledger's view: the watched groups, today's earned minutes and the
-     * carry from yesterday (negative = debt). The borrows the app hands over
-     * are already booked by the time this arrives, so its carry is the better
-     * book and the guard's own debtCarry is dropped.
+     * The app's view: the watched groups, today's earned minutes and every
+     * pause setting. The account itself (carry, borrows, debt, used) stays in
+     * the guard, so a config can never overwrite it with a second calculation.
      */
-    public static void saveConfig(Context context, String groupsJson, int bonus, int carry,
-                                  int breakEvery, int maxDebt, int pushupRate) {
+    public static void saveConfig(Context context, String groupsJson, int bonus,
+                                  int breakEvery, int maxDebt, int pushupRate,
+                                  String openPause, int pauseSeconds, int pauseSkipMinutes,
+                                  boolean quietEnabled, int quietStart, int quietEnd,
+                                  boolean schoolEnabled, int schoolStart, int schoolEnd) {
         SharedPreferences store = prefs(context);
         // Also rolling over here: a config that arrives after midnight must
         // still remember yesterday's borrows before it replaces the numbers.
         rollover(store);
+        migrateAccount(store);
         store.edit()
                 .putString("groups", groupsJson == null ? "[]" : groupsJson)
                 .putInt("bonus", Math.max(0, bonus))
-                .putInt("carry", carry)
-                .putInt("debtCarry", 0)
                 .putInt("breakEvery", Math.max(0, breakEvery))
                 .putInt("maxDebt", Math.max(0, maxDebt))
                 .putInt("pushupRate", Math.max(1, pushupRate))
+                .putString("openPause", openPause == null ? "breath" : openPause)
+                .putInt("pauseSeconds", Math.min(15, Math.max(3, pauseSeconds)))
+                .putInt("pauseSkipMinutes", Math.max(0, pauseSkipMinutes))
+                .putBoolean("quietEnabled", quietEnabled)
+                .putInt("quietStart", Math.max(0, Math.min(23, quietStart)))
+                .putInt("quietEnd", Math.max(0, Math.min(23, quietEnd)))
+                .putBoolean("schoolEnabled", schoolEnabled)
+                .putInt("schoolStart", Math.max(0, Math.min(23, schoolStart)))
+                .putInt("schoolEnd", Math.max(0, Math.min(23, schoolEnd)))
                 .apply();
+        // A rep that just paid the debt must clear the lock at once.
+        overlayDirty = true;
+        recordEarned(store, bonus);
+        refresh(context);
+    }
+
+    /** Re-evaluate now instead of waiting up to two seconds for the next tick. */
+    public static void refresh(Context context) {
+        GuardService service = instance;
+        if (service != null) {
+            service.handler.post(service.tick);
+        } else if (running) {
+            start(context);
+        }
+    }
+
+    /**
+     * Ends the old double ledger once: borrows and debt go to zero, training
+     * and statistics stay. Called automatically on the first start after the
+     * update and from "Konto zurücksetzen".
+     */
+    public static void resetAccount(Context context) {
+        SharedPreferences store = prefs(context);
+        store.edit()
+                .putInt("carry", 0)
+                .putInt("debtCarry", 0)
+                .putInt("borrowTotal", 0)
+                .putInt("dayLeft", 0)
+                .putString("reportedByDay", "{}")
+                .putInt("accountV", 2)
+                .apply();
+        overlayDirty = true;
+        refresh(context);
+    }
+
+    /** One-time cleanup for installs that still carry the old test debt. */
+    private static void migrateAccount(SharedPreferences store) {
+        if (store.getInt("accountV", 1) >= 2) return;
+        store.edit()
+                .putInt("carry", 0)
+                .putInt("debtCarry", 0)
+                .putInt("borrowTotal", 0)
+                .putInt("dayLeft", 0)
+                .putString("reportedByDay", "{}")
+                .putInt("accountV", 2)
+                .apply();
+        overlayDirty = true;
+    }
+
+    /** Sum of all group limits, used to cap the carry. */
+    private static int totalLimits(SharedPreferences store) {
+        int total = 0;
+        try {
+            JSONArray array = new JSONArray(store.getString("groups", "[]"));
+            for (int index = 0; index < array.length(); index++) {
+                JSONObject item = array.optJSONObject(index);
+                if (item == null) continue;
+                total += Math.max(0, item.optInt("minutes", 0));
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+        return total;
     }
 
     /** Called when the custom lock wallpaper is picked or removed. */
     public static void markDirty() {
         overlayDirty = true;
+        GuardService service = instance;
+        if (service != null) service.handler.post(service.tick);
     }
 
     /**
@@ -271,6 +363,31 @@ public class GuardService extends Service {
         } catch (Exception error) {
             result.put("groups", new JSArray());
         }
+
+        // The one account, exactly as the guard just computed it.
+        int limit = 0;
+        int allowed = 0;
+        int used = 0;
+        try {
+            JSONArray array = new JSONArray(dbgGroups);
+            for (int index = 0; index < array.length(); index++) {
+                JSONObject item = array.optJSONObject(index);
+                if (item == null) continue;
+                limit += Math.max(0, item.optInt("minutes", 0));
+                allowed += Math.max(0, item.optInt("allowed", 0));
+                used += Math.max(0, item.optInt("used", 0));
+            }
+        } catch (Exception ignored) {
+            // an empty read-out is better than none
+        }
+        result.put("limit", limit);
+        result.put("carry", store.getInt("carry", 0));
+        result.put("borrowed", store.getInt("borrowTotal", 0));
+        result.put("debt", store.getInt("debtCarry", 0));
+        result.put("totalAllowed", allowed);
+        result.put("totalLeft", Math.max(0, allowed - used));
+        result.put("opens", opensToday(store, foreground));
+        result.put("pause", store.getString("openPause", "breath"));
         return result;
     }
 
@@ -328,6 +445,8 @@ public class GuardService extends Service {
         prefs = prefs(this);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         lastBreakAt = System.currentTimeMillis();
+        instance = this;
+        migrateAccount(prefs);
     }
 
     @Override
@@ -347,6 +466,7 @@ public class GuardService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        instance = null;
         handler.removeCallbacksAndMessages(null);
         removeOverlay();
         super.onDestroy();
@@ -473,12 +593,16 @@ public class GuardService extends Service {
         String today = dayKey();
         if (today.equals(normalizeDay(store.getString("day", "")))) return;
         int borrowed = Math.max(0, store.getInt("borrowTotal", 0));
+        // What was left yesterday is this day's carry (never more than one
+        // day's limits). Debt is paid once, by tomorrow's smaller allowance.
+        int carry = Math.min(totalLimits(store), Math.max(0, store.getInt("dayLeft", 0)));
         store.edit()
                 .putString("day", today)
-                .putInt("debtCarry", Math.max(0, store.getInt("debtCarry", 0)) + borrowed)
+                .putInt("debtCarry", borrowed)
                 .putInt("borrowTotal", 0)
                 .putInt("bonus", 0)
-                .putInt("carry", 0)
+                .putInt("carry", carry)
+                .putInt("dayLeft", 0)
                 .apply();
         overlayDirty = true;
     }
@@ -672,6 +796,171 @@ public class GuardService extends Service {
         return array.toString();
     }
 
+    /* ---------------------------------------------------------- statistics */
+
+    private static JSONObject statsAll(SharedPreferences store) {
+        try {
+            return new JSONObject(store.getString("stats", "{}"));
+        } catch (Exception error) {
+            return new JSONObject();
+        }
+    }
+
+    private static JSONObject statsDay(JSONObject all, String day) {
+        JSONObject value = all.optJSONObject(day);
+        if (value == null) {
+            value = new JSONObject();
+            try {
+                all.put(day, value);
+            } catch (Exception ignored) {
+                return value;
+            }
+        }
+        if (value.optJSONObject("apps") == null) {
+            try {
+                value.put("apps", new JSONObject());
+            } catch (Exception ignored) {
+                // the day stays usable without the app map
+            }
+        }
+        return value;
+    }
+
+    private static JSONObject statsApp(JSONObject day, String pkg, String label) {
+        JSONObject apps = day.optJSONObject("apps");
+        if (apps == null) return null;
+        JSONObject app = apps.optJSONObject(pkg);
+        if (app == null) {
+            app = new JSONObject();
+            try {
+                apps.put(pkg, app);
+            } catch (Exception error) {
+                return null;
+            }
+        }
+        try {
+            app.put("pkg", pkg);
+            if (label != null && !label.isEmpty()) app.put("label", label);
+        } catch (Exception ignored) {
+            // a row without a label still counts
+        }
+        return app;
+    }
+
+    private static void recordEarned(SharedPreferences store, int bonus) {
+        try {
+            JSONObject all = statsAll(store);
+            JSONObject day = statsDay(all, dayKey());
+            day.put("earned", Math.max(0, bonus));
+            store.edit().putString("stats", all.toString()).apply();
+        } catch (Exception ignored) {
+            // statistics are nice, the account is essential
+        }
+    }
+
+    /** Counts one opening or one "doch nicht" for an app today. */
+    private void recordStat(String pkg, String label, String field) {
+        if (pkg == null || pkg.isEmpty()) return;
+        try {
+            JSONObject all = statsAll(prefs);
+            JSONObject day = statsDay(all, dayKey());
+            JSONObject app = statsApp(day, pkg, label);
+            if (app == null) return;
+            app.put(field, Math.max(0, app.optInt(field, 0)) + 1);
+            prefs.edit().putString("stats", all.toString()).apply();
+        } catch (Exception ignored) {
+            // one lost counter does not break the guard
+        }
+    }
+
+    /** Stores used minutes, but only when a minute really changed. */
+    private void recordUsed(String pkg, String label, int minutes, int totalUsed) {
+        if (pkg == null || pkg.isEmpty()) return;
+        try {
+            JSONObject all = statsAll(prefs);
+            JSONObject day = statsDay(all, dayKey());
+            JSONObject app = statsApp(day, pkg, label);
+            if (app == null) return;
+            if (app.optInt("used", -1) == minutes && day.optInt("used", -1) == totalUsed) return;
+            app.put("used", Math.max(0, minutes));
+            day.put("used", Math.max(0, totalUsed));
+            prefs.edit().putString("stats", all.toString()).apply();
+        } catch (Exception ignored) {
+            // never let a statistic break a tick
+        }
+    }
+
+    static int opensToday(SharedPreferences store, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return 0;
+        JSONObject all = statsAll(store);
+        JSONObject day = all.optJSONObject(dayKey());
+        if (day == null) return 0;
+        JSONObject apps = day.optJSONObject("apps");
+        if (apps == null) return 0;
+        JSONObject app = apps.optJSONObject(pkg);
+        return app == null ? 0 : Math.max(0, app.optInt("opens", 0));
+    }
+
+    /** The last seven days, per app, for the statistics view. */
+    static JSObject statsSnapshot(Context context) {
+        SharedPreferences store = prefs(context);
+        JSONObject all = statsAll(store);
+        JSArray days = new JSArray();
+
+        for (int offset = 6; offset >= 0; offset--) {
+            Calendar calendar = Calendar.getInstance();
+            calendar.add(Calendar.DAY_OF_MONTH, -offset);
+            String key = dayKeyOf(
+                    calendar.get(Calendar.YEAR),
+                    calendar.get(Calendar.MONTH) + 1,
+                    calendar.get(Calendar.DAY_OF_MONTH));
+
+            JSONObject raw = all.optJSONObject(key);
+            JSArray apps = new JSArray();
+            int used = 0;
+            int earned = 0;
+            if (raw != null) {
+                used = Math.max(0, raw.optInt("used", 0));
+                earned = Math.max(0, raw.optInt("earned", 0));
+                JSONObject map = raw.optJSONObject("apps");
+                List<String> packages = new ArrayList<>();
+                if (map != null) {
+                    java.util.Iterator<String> keys = map.keys();
+                    while (keys.hasNext()) packages.add(keys.next());
+                }
+                packages.sort((a, b) -> {
+                    JSONObject left = map == null ? null : map.optJSONObject(a);
+                    JSONObject right = map == null ? null : map.optJSONObject(b);
+                    int leftUsed = left == null ? 0 : left.optInt("used", 0);
+                    int rightUsed = right == null ? 0 : right.optInt("used", 0);
+                    return Integer.compare(rightUsed, leftUsed);
+                });
+                for (String pkg : packages) {
+                    JSONObject app = map == null ? null : map.optJSONObject(pkg);
+                    if (app == null) continue;
+                    JSObject item = new JSObject();
+                    item.put("pkg", pkg);
+                    item.put("label", app.optString("label", pkg));
+                    item.put("opens", Math.max(0, app.optInt("opens", 0)));
+                    item.put("resisted", Math.max(0, app.optInt("resisted", 0)));
+                    item.put("used", Math.max(0, app.optInt("used", 0)));
+                    apps.put(item);
+                }
+            }
+
+            JSObject day = new JSObject();
+            day.put("day", key);
+            day.put("earned", earned);
+            day.put("used", used);
+            day.put("apps", apps);
+            days.put(day);
+        }
+
+        JSObject result = new JSObject();
+        result.put("days", days);
+        return result;
+    }
+
     /* ------------------------------------------------------------ decide */
 
     private void evaluate() {
@@ -680,6 +969,7 @@ public class GuardService extends Service {
 
         // Midnight can pass with the guard running and the app closed.
         rollover(prefs);
+        migrateAccount(prefs);
 
         if (!screenAwake()) {
             dbgForeground = null;
@@ -701,10 +991,17 @@ public class GuardService extends Service {
 
         dbgForeground = foreground;
         dbgGroups = groupStatusJson(groups, rows);
+        dbgPause = prefs.getString("openPause", "breath");
         dbgGroupId = null;
         dbgGroupName = null;
         dbgUsed = 0;
         dbgAllowed = 0;
+
+        // What is left right now becomes tomorrow's carry. Written only when
+        // it changes, so the disk is not touched every two seconds.
+        int leftSum = 0;
+        for (BudgetRow row : rows) leftSum += Math.max(0, row.allowed - row.used);
+        if (leftSum != prefs.getInt("dayLeft", -1)) prefs.edit().putInt("dayLeft", leftSum).apply();
 
         if (group == null) {
             // Not one of the watched apps: never cover anything here.
@@ -714,34 +1011,100 @@ public class GuardService extends Service {
             return;
         }
 
-        if (!group.id.equals(lastGroupId)) {
-            // Fresh entry into a watched app: the pause clock starts here.
+        boolean entered = !group.id.equals(lastGroupId);
+        if (entered) {
+            // Fresh entry into a watched app: the pause clock and the visit's
+            // hints start here, and one opening is counted for the stats.
             lastGroupId = group.id;
+            entryAt = now;
+            pauseShownForEntry = false;
+            hintFiveShown = false;
+            hintOneShown = false;
             lastBreakAt = now;
+            recordStat(foreground, labelOf(foreground), "opens");
             if ("block".equals(overlayKind) && !group.id.equals(overlayGroupId)) removeOverlay();
         }
 
         BudgetRow row = rows.get(groups.indexOf(group));
         int allowed = row.allowed;
         int used = row.used;
+        int left = Math.max(0, allowed - used);
         dbgGroupId = group.id;
         dbgGroupName = group.name;
         dbgUsed = used;
         dbgAllowed = allowed;
 
-        if (used >= allowed) {
-            showBlockOverlay(group, used, allowed, foreground);
+        int totalUsed = 0;
+        for (BudgetRow other : rows) totalUsed += other.used;
+        if (foreground != null) recordUsed(foreground, labelOf(foreground), minutesOf(stats, foreground), totalUsed);
+
+        String locked = lockedReason();
+        if (locked != null) {
+            showBlockOverlay(group, used, allowed, foreground, locked);
+            dbgOverlay = overlayKind;
+            return;
+        }
+
+        if (used >= allowed || left <= 0) {
+            showBlockOverlay(group, used, allowed, foreground, null);
             dbgOverlay = overlayKind;
             return;
         }
         if ("block".equals(overlayKind)) removeOverlay();
 
-        int every = prefs.getInt("breakEvery", 0);
-        if (every > 0 && overlay == null && now - lastBreakAt >= every * 60000L) {
-            lastBreakAt = now;
-            showBreathOverlay();
+        if (entered) {
+            boolean pauseEnabled = !"off".equals(prefs.getString("openPause", "breath"));
+            int skip = Math.max(0, prefs.getInt("pauseSkipMinutes", 1));
+            if (pauseEnabled && now - lastPauseAt >= skip * 60000L) {
+                showOpenPause(group, left, foreground);
+                dbgOverlay = overlayKind;
+                return;
+            }
+            pauseShownForEntry = true;
+        }
+
+        if (overlay == null) {
+            int every = prefs.getInt("breakEvery", 0);
+            if (every > 0 && now - lastBreakAt >= every * 60000L) {
+                lastBreakAt = now;
+                showBreathOverlay();
+            } else if (left <= 1 && !hintOneShown) {
+                hintOneShown = true;
+                showHint("Noch 1 Minute");
+            } else if (left <= 5 && !hintFiveShown) {
+                hintFiveShown = true;
+                showHint("Noch 5 Minuten");
+            }
         }
         dbgOverlay = overlayKind;
+    }
+
+    /** The locked windows, as a reason for the lock screen, or null. */
+    private String lockedReason() {
+        Calendar now = Calendar.getInstance();
+        int hour = now.get(Calendar.HOUR_OF_DAY);
+        if (prefs.getBoolean("quietEnabled", false)
+                && inWindow(hour, prefs.getInt("quietStart", 22), prefs.getInt("quietEnd", 7))) {
+            return "quiet";
+        }
+        if (prefs.getBoolean("schoolEnabled", false)
+                && inWindow(hour, prefs.getInt("schoolStart", 8), prefs.getInt("schoolEnd", 14))) {
+            return "school";
+        }
+        return null;
+    }
+
+    private static boolean inWindow(int hour, int start, int end) {
+        if (start == end) return false;
+        if (start < end) return hour >= start && hour < end;
+        return hour >= start || hour < end;
+    }
+
+    /** Foreground minutes of one package today. */
+    private static int minutesOf(Map<String, UsageStats> stats, String packageName) {
+        if (stats == null || packageName == null) return 0;
+        UsageStats entry = stats.get(packageName);
+        return entry == null ? 0 : (int) (entry.getTotalTimeInForeground() / 60000L);
     }
 
     /* ------------------------------------------------------------- overlays */
@@ -851,8 +1214,9 @@ public class GuardService extends Service {
      * way out (training) and one small one (borrowing). Training opens the
      * camera directly, so the way back to scrolling is a few seconds of work.
      */
-    private void showBlockOverlay(Group group, int used, int allowed, String foreground) {
-        if ("block".equals(overlayKind) && group.id.equals(overlayGroupId) && !overlayDirty) return;
+    private void showBlockOverlay(Group group, int used, int allowed, String foreground, String reason) {
+        boolean sameReason = reason == null ? overlayReason == null : reason.equals(overlayReason);
+        if ("block".equals(overlayKind) && group.id.equals(overlayGroupId) && sameReason && !overlayDirty) return;
         overlayDirty = false;
         removeOverlay();
         // The clip behind the lock would keep playing otherwise.
@@ -892,7 +1256,11 @@ public class GuardService extends Service {
         content.setGravity(Gravity.BOTTOM);
         content.setPadding(dp(24), dp(24), dp(24), dp(30));
 
-        TextView title = text("Zeit ist um", 44, Color.WHITE, true);
+        boolean windowLock = reason != null;
+        String titleText = !windowLock
+                ? "Zeit ist um"
+                : ("school".equals(reason) ? "Schulzeit" : "Ruhezeit");
+        TextView title = text(titleText, 44, Color.WHITE, true);
         title.setGravity(Gravity.START);
         title.setLetterSpacing(-0.03f);
         content.addView(title);
@@ -900,7 +1268,16 @@ public class GuardService extends Service {
         int rate = Math.max(1, prefs.getInt("pushupRate", 5));
         int minutes = Math.max(5, group.minutes);
         int reps = (int) Math.ceil(minutes / (double) rate);
-        TextView rule = text(reps + " Liegestütze = " + minutes + " Min", 17,
+        String ruleText;
+        if (!windowLock) {
+            ruleText = reps + " Liegestütze = " + (reps * rate) + " Min";
+        } else if ("school".equals(reason)) {
+            ruleText = "In der Schulzeit ist " + group.name + " komplett gesperrt.";
+        } else {
+            ruleText = "Von " + prefs.getInt("quietStart", 22) + " bis "
+                    + prefs.getInt("quietEnd", 7) + " Uhr ist Pause.";
+        }
+        TextView rule = text(ruleText, 17,
                 Color.parseColor("#DCDCE4"), false);
         rule.setGravity(Gravity.START);
         LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(
@@ -908,6 +1285,8 @@ public class GuardService extends Service {
         ruleParams.topMargin = dp(8);
         content.addView(rule, ruleParams);
 
+        // A time window cannot be bought or trained away.
+        if (!windowLock) {
         Button train = button("💪 Trainieren", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
         train.setTextSize(18);
         train.setOnClickListener(v -> {
@@ -941,6 +1320,7 @@ public class GuardService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
         borrowParams.topMargin = dp(10);
         content.addView(borrowButton, borrowParams);
+        }
 
         TextView exit = text("Zum Startbildschirm", 14, Color.parseColor("#9A9AA4"), false);
         exit.setPadding(0, dp(20), 0, dp(6));
@@ -955,6 +1335,7 @@ public class GuardService extends Service {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
+        overlayReason = reason;
         addOverlay(root, "block", group.id);
     }
 
@@ -1064,18 +1445,30 @@ public class GuardService extends Service {
     }
 
     private void addOverlay(View view, String kind, String groupId) {
+        addOverlay(view, kind, groupId, false);
+    }
+
+    /**
+     * A focusable overlay takes the keyboard (the intent question), a hint must
+     * not swallow a single tap, everything else stays pass-through.
+     */
+    private void addOverlay(View view, String kind, String groupId, boolean focusable) {
         if (!Settings.canDrawOverlays(this)) return;
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
+        int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+        if (!focusable) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if ("hint".equals(kind)) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                flags,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.CENTER;
+        if (focusable) params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         try {
             windowManager.addView(view, params);
             overlay = view;
@@ -1085,14 +1478,17 @@ public class GuardService extends Service {
             overlay = null;
             overlayKind = null;
             overlayGroupId = null;
+            overlayReason = null;
         }
     }
 
     private void removeOverlay() {
         overlayHandler.removeCallbacksAndMessages(null);
+        stopMirror();
         if (overlay == null) {
             overlayKind = null;
             overlayGroupId = null;
+            overlayReason = null;
             return;
         }
         try {
@@ -1103,6 +1499,316 @@ public class GuardService extends Service {
         overlay = null;
         overlayKind = null;
         overlayGroupId = null;
+        overlayReason = null;
+    }
+
+    /* ------------------------------------------------------- opening pause */
+
+    /**
+     * The pause between opening a watched app and scrolling in it: breath,
+     * mirror, intent or a small task, always with the minutes left, one large
+     * way out ("Doch nicht") and one small way on ("Weiter zu …").
+     */
+    private void showOpenPause(Group group, int left, String foreground) {
+        removeOverlay();
+        pauseVideoOnce();
+
+        final String type = prefs.getString("openPause", "breath");
+        final int hold = Math.min(15, Math.max(3, prefs.getInt("pauseSeconds", 5)));
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setGravity(Gravity.BOTTOM);
+        footer.setPadding(dp(24), 0, dp(24), dp(30));
+
+        int opens = foreground == null ? 0 : opensToday(prefs, foreground);
+        TextView meta = text("Noch " + left + " Min übrig · heute " + opens + "x geöffnet", 13,
+                Color.parseColor("#9A9AA4"), false);
+        footer.addView(meta, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        Button stop = button("Doch nicht", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        stop.setTextSize(18);
+        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
+        stopParams.topMargin = dp(16);
+        footer.addView(stop, stopParams);
+
+        TextView keep = text("Weiter zu " + group.name, 14, Color.parseColor("#B9B9C2"), false);
+        keep.setPadding(0, dp(18), 0, dp(6));
+        keep.setEnabled(false);
+        keep.setAlpha(0.35f);
+        footer.addView(keep, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final Runnable dismiss = () -> {
+            removeOverlay();
+            lastPauseAt = System.currentTimeMillis();
+            pauseShownForEntry = true;
+        };
+        final Runnable unlock = () -> {
+            keep.setEnabled(true);
+            keep.setAlpha(1f);
+        };
+        keep.setOnClickListener(v -> dismiss.run());
+        stop.setOnClickListener(v -> {
+            dismiss.run();
+            if (foreground != null) recordStat(foreground, labelOf(foreground), "resisted");
+            exitToHome(group);
+        });
+
+        TextView countLabel = text("", 40, Color.parseColor("#C8FA4B"), true);
+
+        if ("mirror".equals(type)) {
+            TextureView preview = new TextureView(this);
+            preview.setAlpha(0.9f);
+            content.addView(preview, new LinearLayout.LayoutParams(dp(220), dp(293)));
+            preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                    startMirror(preview);
+                }
+
+                @Override
+                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                }
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                    stopMirror();
+                    return true;
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+                }
+            });
+            TextView title = text("Schau dich an", 30, Color.WHITE, true);
+            title.setPadding(0, dp(18), 0, dp(6));
+            content.addView(title);
+        } else if ("intent".equals(type)) {
+            content.addView(text("Warum öffnest du " + group.name + "?", 26, Color.WHITE, true));
+            String[] chips = new String[]{"Langeweile", "Gewohnheit", "Nachrichten", "Entspannung"};
+            LinearLayout chipRow = new LinearLayout(this);
+            chipRow.setOrientation(LinearLayout.HORIZONTAL);
+            chipRow.setGravity(Gravity.CENTER);
+            for (String chip : chips) {
+                TextView item = text(chip, 14, Color.parseColor("#0A0A0B"), false);
+                GradientDrawable pill = new GradientDrawable();
+                pill.setCornerRadius(dp(20));
+                pill.setColor(Color.parseColor("#EDEDF2"));
+                item.setBackground(pill);
+                item.setPadding(dp(14), dp(10), dp(14), dp(10));
+                LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                chipParams.rightMargin = dp(8);
+                item.setOnClickListener(v -> unlock.run());
+                chipRow.addView(item, chipParams);
+            }
+            LinearLayout.LayoutParams chipRowParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            chipRowParams.topMargin = dp(18);
+            content.addView(chipRow, chipRowParams);
+
+            EditText own = new EditText(this);
+            own.setHint("Eigener Grund");
+            own.setHintTextColor(Color.parseColor("#6E6E78"));
+            own.setTextColor(Color.WHITE);
+            own.setTextSize(16);
+            own.setSingleLine(true);
+            own.addTextChangedListener(new android.text.TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    if (s != null && s.toString().trim().length() > 2) unlock.run();
+                }
+
+                @Override
+                public void afterTextChanged(android.text.Editable s) {
+                }
+            });
+            LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ownParams.topMargin = dp(14);
+            content.addView(own, ownParams);
+        } else if ("task".equals(type)) {
+            final int a = 3 + (int) (Math.random() * 8);
+            final int b = 3 + (int) (Math.random() * 8);
+            content.addView(text("Kleine Aufgabe", 26, Color.WHITE, true));
+            TextView problem = text(a + " + " + b + " = ?", 40, Color.parseColor("#C8FA4B"), true);
+            problem.setPadding(0, dp(16), 0, dp(16));
+            content.addView(problem);
+
+            EditText answer = new EditText(this);
+            answer.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            answer.setTextColor(Color.WHITE);
+            answer.setTextSize(24);
+            answer.setGravity(Gravity.CENTER);
+            answer.setSingleLine(true);
+            answer.addTextChangedListener(new android.text.TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    try {
+                        if (s != null && Integer.parseInt(s.toString().trim()) == a + b) unlock.run();
+                    } catch (Exception ignored) {
+                        // still typing
+                    }
+                }
+
+                @Override
+                public void afterTextChanged(android.text.Editable s) {
+                }
+            });
+            content.addView(answer, new LinearLayout.LayoutParams(dp(120), dp(56)));
+        } else {
+            // Breathing: the ring does the counting.
+            FrameLayout circleWrap = new FrameLayout(this);
+            View circle = new View(this);
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            ring.setColor(Color.parseColor("#14C8FA4B"));
+            ring.setStroke(dp(2), Color.parseColor("#C8FA4B"));
+            circle.setBackground(ring);
+            circle.setScaleX(0.72f);
+            circle.setScaleY(0.72f);
+            circleWrap.addView(circle, new FrameLayout.LayoutParams(dp(150), dp(150), Gravity.CENTER));
+            countLabel.setText(String.valueOf(hold));
+            circleWrap.addView(countLabel, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER));
+            content.addView(circleWrap, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(200)));
+
+            TextView title = text("Atme ein", 30, Color.WHITE, true);
+            title.setPadding(0, dp(8), 0, dp(8));
+            content.addView(title);
+            content.addView(text(hold + " Sekunden. Dann entscheidest du.", 15,
+                    Color.parseColor("#9A9AA4"), false));
+
+            circle.animate()
+                    .scaleX(1.55f)
+                    .scaleY(1.55f)
+                    .setDuration(hold * 1000L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+            for (int step = 1; step < hold; step++) {
+                final int remaining = hold - step;
+                overlayHandler.postDelayed(() -> {
+                    if ("pause".equals(overlayKind)) countLabel.setText(String.valueOf(remaining));
+                }, step * 1000L);
+            }
+        }
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+        root.addView(footer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        boolean needsKeyboard = "intent".equals(type) || "task".equals(type);
+        addOverlay(root, "pause", group.id, needsKeyboard);
+        if (needsKeyboard) {
+            root.postDelayed(() -> {
+                InputMethodManager keyboard =
+                        (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.showSoftInput(root, InputMethodManager.SHOW_IMPLICIT);
+            }, 250L);
+        }
+
+        // "Weiter zu …" only works once the hold is over (chips and answers
+        // unlock it themselves).
+        if (!needsKeyboard) {
+            overlayHandler.postDelayed(() -> {
+                if (!"pause".equals(overlayKind)) return;
+                countLabel.setVisibility(View.GONE);
+                unlock.run();
+            }, hold * 1000L);
+        }
+        // Twenty seconds without a tap: carry on, as before.
+        overlayHandler.postDelayed(() -> {
+            if ("pause".equals(overlayKind)) removeOverlay();
+        }, (hold + 20) * 1000L);
+    }
+
+    /** The small lime pill near the bottom: five and one minute left. */
+    private void showHint(String message) {
+        if (overlay != null) return;
+        FrameLayout root = new FrameLayout(this);
+        TextView pill = text(message, 14, Color.parseColor("#0A0A0B"), true);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(18));
+        shape.setColor(Color.parseColor("#C8FA4B"));
+        pill.setBackground(shape);
+        pill.setPadding(dp(16), dp(8), dp(16), dp(8));
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pillParams.bottomMargin = dp(120);
+        root.addView(pill, pillParams);
+        addOverlay(root, "hint", null);
+        overlayHandler.postDelayed(() -> {
+            if ("hint".equals(overlayKind)) removeOverlay();
+        }, 4000L);
+    }
+
+    /* ------------------------------------------------------ mirror camera */
+
+    private void startMirror(TextureView view) {
+        try {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            int index = -1;
+            for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+                Camera.getCameraInfo(i, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    index = i;
+                    break;
+                }
+            }
+            if (index < 0) index = 0;
+            stopMirror();
+            mirrorCamera = Camera.open(index);
+            if (mirrorCamera == null) return;
+            mirrorCamera.setDisplayOrientation(90);
+            mirrorCamera.setPreviewTexture(view.getSurfaceTexture());
+            mirrorCamera.startPreview();
+        } catch (Exception error) {
+            stopMirror();
+        }
+    }
+
+    private void stopMirror() {
+        Camera camera = mirrorCamera;
+        mirrorCamera = null;
+        if (camera == null) return;
+        try {
+            camera.stopPreview();
+        } catch (Exception ignored) {
+            // already stopped
+        }
+        try {
+            camera.release();
+        } catch (Exception ignored) {
+            // already released
+        }
     }
 
     private void openApp() {

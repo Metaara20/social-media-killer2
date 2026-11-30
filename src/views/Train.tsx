@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CameraTrainer } from "../components/CameraTrainer";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
 import { addReps, todayOf, updateSettings, useApp } from "../lib/store";
-import { guardDebug, isNativeApp, openLastBlockedApp } from "../lib/guard";
+import { guardDebug, isNativeApp, openLastBlockedApp, refreshGuard } from "../lib/guard";
 
 const ACTIVITY_KEY = "smk.lastActivity";
 
@@ -28,6 +28,7 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
   const [ended, setEnded] = useState(false);
   const [sessionReps, setSessionReps] = useState(0);
   const [lastBlocked, setLastBlocked] = useState("");
+  const [liveLeft, setLiveLeft] = useState<number | null>(null);
 
   const activity = ACTIVITIES.find((item) => item.id === activityId) ?? ACTIVITIES[0];
   const rate = state.settings.perRep[activityId];
@@ -47,7 +48,9 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
     if (!isNativeApp()) return;
     let alive = true;
     void guardDebug().then((data) => {
-      if (alive && data?.lastBlockedLabel) setLastBlocked(data.lastBlockedLabel);
+      if (!alive || !data) return;
+      if (data.lastBlockedLabel) setLastBlocked(data.lastBlockedLabel);
+      setLiveLeft(data.totalLeft);
     });
     return () => {
       alive = false;
@@ -65,10 +68,18 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
     }
   };
 
+  /** Show the new balance at once, without waiting for the next guard tick. */
+  const syncGuard = async () => {
+    await refreshGuard();
+    const data = await guardDebug();
+    if (data) setLiveLeft(data.totalLeft);
+  };
+
   const award = (reps: number) => {
     if (reps <= 0) return;
     addReps(activityId, reps);
     setSessionReps((count) => count + reps);
+    if (isNativeApp()) void syncGuard();
   };
 
   const undo = () => {
@@ -85,6 +96,7 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
         depth={state.settings.pushupDepth}
         onDepth={(pushupDepth) => updateSettings({ pushupDepth })}
         onRep={award}
+        leftNow={liveLeft}
         onPick={pickActivity}
         onEnd={() => {
           setCamera(false);
@@ -105,7 +117,13 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
           <p className="train-end-sub">verdient</p>
           <div className="train-end-actions">
             {lastBlocked && (
-              <button className="btn primary" onClick={() => void openLastBlockedApp()}>
+              <button
+                className="btn primary"
+                onClick={() => {
+                  void syncGuard();
+                  void openLastBlockedApp();
+                }}
+              >
                 Zurück zu {lastBlocked}
               </button>
             )}

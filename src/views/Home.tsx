@@ -1,17 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  balanceOf,
-  dayKey,
-  recordBorrowed,
-  todayOf,
-  useApp,
-} from "../lib/store";
+import { balanceOf, dayKey, recordBorrowed, todayOf, useApp } from "../lib/store";
 import { dateShort } from "../lib/format";
 import {
   borrowMinutes,
   guardDebug,
   isNativeApp,
-  takeBorrowedMinutes,
+  refreshGuard,
   type GuardDebug,
 } from "../lib/guard";
 
@@ -38,9 +32,9 @@ function Dial({ frac, tone, children }: { frac: number; tone: "lime" | "red"; ch
 }
 
 /**
- * One screen, three things: how much time is left, train, borrow. Everything
- * else moved into the settings. In the Android app the guard measures the
- * grouped apps itself, so the ring shows what it counted.
+ * One screen, three things: how much time is left, train, borrow. In the
+ * Android app the guard owns the account, so this view only displays its
+ * numbers — it never adds up a second budget of its own.
  */
 export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorrowed?: () => void }) {
   const state = useApp();
@@ -66,13 +60,20 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
   }, [native]);
 
   const groups = debug?.groups ?? [];
-  const measured = native && groups.length > 0;
-  const left = measured ? groups.reduce((sum, group) => sum + group.left, 0) : Math.max(0, balanceOf(state));
+  const measured = native && debug !== null;
+  const left = measured ? debug.totalLeft : Math.max(0, balanceOf(state));
   const used = measured ? groups.reduce((sum, group) => sum + group.used, 0) : day.used;
-  const earned = measured ? (debug?.bonus ?? day.earned) : day.earned;
-  const groupName = state.settings.groups[0]?.name ?? "Social Media";
-  const blocked = day.borrowed + 15 > state.settings.maxDebt;
-  const frac = left + used > 0 ? used / (left + used) : 0;
+  const earned = measured ? debug.bonus : day.earned;
+  const firstGroup = state.settings.groups[0]?.name ?? "Social Media";
+  const debt = debug?.debt ?? 0;
+  const carry = debug?.carry ?? 0;
+  const borrowed = debug?.borrowed ?? 0;
+  const blocked = measured ? (debug?.borrowed ?? 0) + 15 > state.settings.maxDebt : day.borrowed + 15 > state.settings.maxDebt;
+  const frac = measured
+    ? (debug.totalAllowed + left > 0 ? (debug.totalAllowed - left) / Math.max(1, debug.totalAllowed) : 0)
+    : left + used > 0
+      ? used / (left + used)
+      : 0;
 
   const borrow = async () => {
     if (blocked) return;
@@ -82,8 +83,8 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
         setNotice("Schuldenlimit erreicht.");
         return;
       }
-      const entries = await takeBorrowedMinutes();
-      for (const entry of entries) recordBorrowed(entry.minutes, entry.day);
+      await refreshGuard();
+      setDebug(await guardDebug());
     } else {
       recordBorrowed(15);
     }
@@ -109,9 +110,23 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
         </button>
       </div>
 
-      <p className="home-line">
-        +{earned} Min heute verdient · {used} Min {groupName} heute
-      </p>
+      {measured ? (
+        <div className="account-lines">
+          <p className="home-line">
+            {debug.limit} Min Limit + {earned} verdient
+            {carry > 0 ? ` + ${carry} Übertrag` : ""}
+            {borrowed > 0 ? ` + ${borrowed} geborgt` : ""}
+            {debt > 0 ? ` − ${debt} Schulden` : ""} = {debug.totalAllowed} Min
+          </p>
+          <p className="home-line dim">
+            {used} Min {firstGroup} genutzt · {Math.max(0, debug.totalAllowed - used)} Min verbraucht
+          </p>
+        </div>
+      ) : (
+        <p className="home-line">
+          +{earned} Min heute verdient · {used} Min {firstGroup} heute
+        </p>
+      )}
 
       {notice && <div className="banner">{notice}</div>}
       <p className="home-date">{dateShort(dayKey())}</p>

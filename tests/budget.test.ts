@@ -105,7 +105,8 @@ describe("day rollover without the app", () => {
     const first = rolloverDay(before, "2026-12-01").state;
     const idle = { ...first, borrowTotal: 0 };
     const second = rolloverDay(idle, "2026-12-02").state;
-    expect(second.debtCarry).toBe(15);
+    // Debt shrinks one day's allowance once; it is not owed forever.
+    expect(second.debtCarry).toBe(0);
   });
 
   test("the same day changes nothing", () => {

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ActivityId, AppGroup, AppState, DayRecord, PushupDepth, Settings } from "./types";
+import type { ActivityId, AppGroup, AppState, DayRecord, OpenPauseType, PushupDepth, Settings } from "./types";
 
 const STORAGE_KEY = "social-media-killer/v2";
 
@@ -9,6 +9,15 @@ export const DEFAULT_SETTINGS: Settings = {
   maxDebt: 90,
   breakEvery: 10,
   pushupDepth: "easy",
+  openPause: "breath",
+  pauseSeconds: 5,
+  pauseSkipMinutes: 1,
+  quietEnabled: false,
+  quietStart: 22,
+  quietEnd: 7,
+  schoolEnabled: false,
+  schoolStart: 8,
+  schoolEnd: 14,
   groups: [
     {
       id: "social",
@@ -50,6 +59,8 @@ function defaultState(): AppState {
 
 const clampNum = (value: unknown, fallback: number, min: number, max: number): number =>
   typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+
+const PAUSE_TYPES: OpenPauseType[] = ["off", "breath", "mirror", "intent", "task"];
 
 /** Saved groups are trusted only as far as they make sense. */
 function loadGroups(raw: unknown, fallback: AppGroup[]): AppGroup[] {
@@ -107,6 +118,15 @@ function load(): AppState {
           settings.pushupDepth === "normal" || settings.pushupDepth === "strict"
             ? settings.pushupDepth
             : base.settings.pushupDepth,
+        openPause: PAUSE_TYPES.includes(settings.openPause) ? settings.openPause : base.settings.openPause,
+        pauseSeconds: clampNum(settings.pauseSeconds, base.settings.pauseSeconds, 3, 15),
+        pauseSkipMinutes: clampNum(settings.pauseSkipMinutes, base.settings.pauseSkipMinutes, 0, 60),
+        quietEnabled: settings.quietEnabled === true,
+        quietStart: clampNum(settings.quietStart, base.settings.quietStart, 0, 23),
+        quietEnd: clampNum(settings.quietEnd, base.settings.quietEnd, 0, 23),
+        schoolEnabled: settings.schoolEnabled === true,
+        schoolStart: clampNum(settings.schoolStart, base.settings.schoolStart, 0, 23),
+        schoolEnd: clampNum(settings.schoolEnd, base.settings.schoolEnd, 0, 23),
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -269,6 +289,15 @@ export interface SettingsPatch {
   maxDebt?: number;
   breakEvery?: number;
   pushupDepth?: PushupDepth;
+  openPause?: OpenPauseType;
+  pauseSeconds?: number;
+  pauseSkipMinutes?: number;
+  quietEnabled?: boolean;
+  quietStart?: number;
+  quietEnd?: number;
+  schoolEnabled?: boolean;
+  schoolStart?: number;
+  schoolEnd?: number;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }
@@ -300,6 +329,37 @@ export function recordBorrowed(minutes: number, day: string = dayKey()): void {
   record.used += amount;
   record.borrowed += amount;
   commit(next);
+}
+
+/**
+ * The one-time reset that ends the old double ledger: borrowed minutes and
+ * the old test debt are dropped, training and statistics stay. The native
+ * guard clears its own counters alongside this.
+ */
+export function resetAccount(): void {
+  const next = withToday();
+  next.days[dayKey()].borrowed = 0;
+  next.session = null;
+  commit(next);
+}
+
+const ACCOUNT_FLAG = "smk.account.v2";
+
+/** True once, for existing installs that still carry old test debt. */
+export function needsAccountReset(): boolean {
+  try {
+    return localStorage.getItem(ACCOUNT_FLAG) !== "done";
+  } catch {
+    return false;
+  }
+}
+
+export function markAccountReset(): void {
+  try {
+    localStorage.setItem(ACCOUNT_FLAG, "done");
+  } catch {
+    // private mode: the reset simply runs again next start
+  }
 }
 
 export function resetToday(): void {

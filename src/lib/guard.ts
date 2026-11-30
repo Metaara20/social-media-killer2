@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { KNOWN_APPS, type GuardApp } from "./apps";
-import type { AppGroup } from "./types";
+import type { Settings } from "./types";
 
 export interface GuardStatus {
   native: boolean;
@@ -34,6 +34,31 @@ export interface GuardDebug {
   groups: GuardGroupInfo[];
   lastBlockedPkg: string;
   lastBlockedLabel: string;
+  /** The one account, as the guard computed it on its last tick. */
+  limit: number;
+  carry: number;
+  borrowed: number;
+  debt: number;
+  totalAllowed: number;
+  totalLeft: number;
+  opens: number;
+  pause: string;
+}
+
+/** One app on one day, straight from the guard's statistics. */
+export interface GuardAppStat {
+  pkg: string;
+  label: string;
+  opens: number;
+  resisted: number;
+  used: number;
+}
+
+export interface GuardDayStat {
+  day: string;
+  earned: number;
+  used: number;
+  apps: GuardAppStat[];
 }
 
 interface GuardApi {
@@ -43,10 +68,18 @@ interface GuardApi {
   configure(options: {
     groups: string;
     bonus: number;
-    carry: number;
     breakEvery: number;
     maxDebt: number;
     pushupRate: number;
+    openPause: string;
+    pauseSeconds: number;
+    pauseSkipMinutes: number;
+    quietEnabled: boolean;
+    quietStart: number;
+    quietEnd: number;
+    schoolEnabled: boolean;
+    schoolStart: number;
+    schoolEnd: number;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -56,6 +89,9 @@ interface GuardApi {
   debug(): Promise<GuardDebug>;
   takeOpenTab(): Promise<{ tab: string }>;
   openLastBlocked(): Promise<void>;
+  refresh(): Promise<void>;
+  resetAccount(): Promise<void>;
+  stats(): Promise<{ days: GuardDayStat[] }>;
   lockImage(): Promise<{ custom: boolean }>;
   pickLockImage(): Promise<{ custom: boolean }>;
   clearLockImage(): Promise<void>;
@@ -111,16 +147,15 @@ export async function listGuardApps(): Promise<GuardApp[]> {
  * ledger's carry (negative = debt from yesterday). The guard measures real
  * foreground time itself and only covers apps that belong to a group.
  */
-export async function configureGuard(
-  groups: AppGroup[],
-  bonusMinutes: number,
-  carry: number,
-  breakEvery: number,
-  maxDebt: number,
-  pushupRate: number,
-): Promise<void> {
+/**
+ * Hands the guard the groups, today's earned minutes and all pause settings.
+ * The account itself lives in the guard now: it adds the group limits, the
+ * earned minutes, yesterday's carry and today's borrows, subtracts debt and
+ * used time, and the web UI only displays what it reports.
+ */
+export async function configureGuard(settings: Settings, bonusMinutes: number): Promise<void> {
   if (!isNativeApp()) return;
-  const payload = groups.map((group) => ({
+  const payload = settings.groups.map((group) => ({
     id: group.id,
     name: group.name,
     minutes: Math.max(0, Math.round(group.minutes)),
@@ -129,11 +164,57 @@ export async function configureGuard(
   await Guard.configure({
     groups: JSON.stringify(payload),
     bonus: Math.max(0, Math.round(bonusMinutes)),
-    carry: Math.round(carry),
-    breakEvery: Math.max(0, Math.round(breakEvery)),
-    maxDebt: Math.max(0, Math.round(maxDebt)),
-    pushupRate: Math.max(1, Math.round(pushupRate)),
+    breakEvery: Math.max(0, Math.round(settings.breakEvery)),
+    maxDebt: Math.max(0, Math.round(settings.maxDebt)),
+    pushupRate: Math.max(1, Math.round(settings.perRep.pushup)),
+    openPause: settings.openPause,
+    pauseSeconds: Math.min(15, Math.max(3, Math.round(settings.pauseSeconds))),
+    pauseSkipMinutes: Math.max(0, Math.round(settings.pauseSkipMinutes)),
+    quietEnabled: settings.quietEnabled,
+    quietStart: Math.round(settings.quietStart),
+    quietEnd: Math.round(settings.quietEnd),
+    schoolEnabled: settings.schoolEnabled,
+    schoolStart: Math.round(settings.schoolStart),
+    schoolEnd: Math.round(settings.schoolEnd),
   }).catch(() => undefined);
+}
+
+/** Make the guard re-evaluate right away instead of waiting for its tick. */
+export async function refreshGuard(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.refresh().catch(() => undefined);
+}
+
+/** Drop the old test debt and every borrow counter (the one-time reset). */
+export async function resetGuardAccount(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.resetAccount().catch(() => undefined);
+  await refreshGuard();
+}
+
+/** Openings, resisted opens and used minutes per app for the last days. */
+export async function guardStats(): Promise<GuardDayStat[]> {
+  if (!isNativeApp()) return [];
+  try {
+    const raw = (await Guard.stats()) as { days?: GuardDayStat[] } | null;
+    const days = Array.isArray(raw?.days) ? raw.days : [];
+    return days.map((day) => ({
+      day: `${day?.day ?? ""}`,
+      earned: num(day?.earned),
+      used: num(day?.used),
+      apps: Array.isArray(day?.apps)
+        ? day.apps.map((app) => ({
+            pkg: `${app?.pkg ?? ""}`,
+            label: `${app?.label ?? ""}`,
+            opens: num(app?.opens),
+            resisted: num(app?.resisted),
+            used: num(app?.used),
+          }))
+        : [],
+    }));
+  } catch {
+    return [];
+  }
 }
 
 export async function startGuard(): Promise<void> {
@@ -214,6 +295,14 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       groups,
       lastBlockedPkg: `${raw.lastBlockedPkg ?? ""}`,
       lastBlockedLabel: `${raw.lastBlockedLabel ?? ""}`,
+      limit: num(raw.limit),
+      carry: num(raw.carry),
+      borrowed: num(raw.borrowed),
+      debt: num(raw.debt),
+      totalAllowed: num(raw.totalAllowed),
+      totalLeft: num(raw.totalLeft),
+      opens: num(raw.opens),
+      pause: `${raw.pause ?? ""}`,
     };
   } catch {
     return null;

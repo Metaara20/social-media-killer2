@@ -4,13 +4,22 @@ import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { BreathBreak } from "./components/BreathBreak";
-import { balanceOf, carryOf, getState, recordBorrowed, todayOf, useApp } from "./lib/store";
+import {
+  balanceOf,
+  markAccountReset,
+  needsAccountReset,
+  resetAccount,
+  todayOf,
+  useApp,
+} from "./lib/store";
 import {
   configureGuard,
+  guardDebug,
   guardStatus,
   isNativeApp,
+  refreshGuard,
+  resetGuardAccount,
   startGuard,
-  takeBorrowedMinutes,
   takeOpenTab,
 } from "./lib/guard";
 
@@ -34,8 +43,9 @@ export default function App() {
   // Bumped when the app comes back to the front, so the guard gets a fresh
   // ledger even if the day changed while it was in the background.
   const [ledgerPing, setLedgerPing] = useState(0);
+  const [guardLeft, setGuardLeft] = useState<number | null>(null);
   const state = useApp();
-  const balance = balanceOf(state);
+  const native = isNativeApp();
   const earned = todayOf(state).earned;
 
   useEffect(() => {
@@ -66,7 +76,7 @@ export default function App() {
 
   // "Trainieren" on the lock screen opens the camera right away.
   useEffect(() => {
-    if (!isNativeApp()) return;
+    if (!native) return;
     let cancelled = false;
     const check = async () => {
       const request = await takeOpenTab();
@@ -80,7 +90,50 @@ export default function App() {
       cancelled = true;
       clearInterval(id);
     };
-  }, []);
+  }, [native]);
+
+  // The guard is the only account in the Android app. We hand it the groups
+  // and today's earned minutes, and read everything else back from it.
+  useEffect(() => {
+    if (!native) return;
+    let cancelled = false;
+    void (async () => {
+      if (needsAccountReset()) {
+        await resetGuardAccount();
+        if (cancelled) return;
+        resetAccount();
+        markAccountReset();
+      }
+      await configureGuard(state.settings, earned);
+      if (cancelled) return;
+      // Re-evaluate at once, so a rep that just paid the debt removes the lock
+      // without waiting for the next two-second tick.
+      await refreshGuard();
+      const status = await guardStatus();
+      if (!cancelled && status.usageAccess && status.overlay) await startGuard();
+      const debug = await guardDebug();
+      if (!cancelled && debug) setGuardLeft(debug.totalLeft);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [native, state.settings, earned, ledgerPing]);
+
+  useEffect(() => {
+    if (!native) return;
+    let alive = true;
+    const load = () => {
+      void guardDebug().then((debug) => {
+        if (alive && debug) setGuardLeft(debug.totalLeft);
+      });
+    };
+    load();
+    const id = setInterval(load, 2000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [native, ledgerPing, earned]);
 
   const install = async () => {
     if (!installEvent) return;
@@ -88,42 +141,7 @@ export default function App() {
     setInstallEvent(null);
   };
 
-  // In the Android app the ledger drives the native guard: it is told how many
-  // minutes are left, and hands back anything borrowed on the lock screen.
-  useEffect(() => {
-    if (!isNativeApp()) return;
-    let cancelled = false;
-    void (async () => {
-      const borrowed = await takeBorrowedMinutes();
-      if (cancelled) return;
-      // Book every borrow on the day it was made, not on the day we collect it.
-      for (const entry of borrowed) recordBorrowed(entry.minutes, entry.day);
-
-      // The guard measures the watched apps itself; we tell it the limits, how
-      // many minutes training added today and what yesterday left over.
-      await configureGuard(
-        state.settings.groups,
-        earned,
-        carryOf(getState()),
-        state.settings.breakEvery,
-        state.settings.maxDebt,
-        state.settings.perRep.pushup,
-      );
-
-      const status = await guardStatus();
-      if (!cancelled && status.usageAccess && status.overlay) await startGuard();
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    state.settings.groups,
-    state.settings.breakEvery,
-    state.settings.maxDebt,
-    state.settings.perRep.pushup,
-    earned,
-    ledgerPing,
-  ]);
+  const balance = balanceOf(state);
 
   return (
     <div className="app">
@@ -137,9 +155,15 @@ export default function App() {
           </span>
         </div>
         <div className="top-status">
-          <span className={`pill ${balance <= 0 ? "danger" : ""}`}>
-            {balance > 0 ? `${balance} Min` : "gesperrt"}
-          </span>
+          {native ? (
+            <span className={`pill ${guardLeft !== null && guardLeft <= 0 ? "danger" : ""}`}>
+              {guardLeft === null ? "…" : guardLeft > 0 ? `${guardLeft} Min` : "gesperrt"}
+            </span>
+          ) : (
+            <span className={`pill ${balance <= 0 ? "danger" : ""}`}>
+              {balance > 0 ? `${balance} Min` : "gesperrt"}
+            </span>
+          )}
           {installEvent && (
             <button className="install-btn" onClick={install}>
               App holen
@@ -181,7 +205,7 @@ export default function App() {
       </nav>
 
       {/* The native guard owns the pause in the Android app; two overlays would double it. */}
-      {!isNativeApp() && <BreathBreak />}
+      {!native && <BreathBreak />}
     </div>
   );
 }

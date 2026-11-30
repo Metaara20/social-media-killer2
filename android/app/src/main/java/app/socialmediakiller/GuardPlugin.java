@@ -124,28 +124,63 @@ public class GuardPlugin extends Plugin {
     }
 
     /**
-     * Pushes the watched groups, today's earned minutes and the ledger's carry
-     * (negative = debt) to the guard.
+     * Pushes the watched groups, today's earned minutes and every pause
+     * setting. The account itself (carry, borrows, debt) stays in the guard.
      */
     @PluginMethod
     public void configure(PluginCall call) {
         String groups = call.getString("groups");
         Integer bonus = call.getInt("bonus");
-        Integer carry = call.getInt("carry");
         Integer breakEvery = call.getInt("breakEvery");
-
         Integer maxDebt = call.getInt("maxDebt");
         Integer pushupRate = call.getInt("pushupRate");
+        String openPause = call.getString("openPause", "breath");
+        Integer pauseSeconds = call.getInt("pauseSeconds");
+        Integer pauseSkipMinutes = call.getInt("pauseSkipMinutes");
+        Boolean quietEnabled = call.getBoolean("quietEnabled");
+        Integer quietStart = call.getInt("quietStart");
+        Integer quietEnd = call.getInt("quietEnd");
+        Boolean schoolEnabled = call.getBoolean("schoolEnabled");
+        Integer schoolStart = call.getInt("schoolStart");
+        Integer schoolEnd = call.getInt("schoolEnd");
 
         GuardService.saveConfig(
                 getContext(),
                 groups == null ? "[]" : groups,
                 bonus == null ? 0 : bonus,
-                carry == null ? 0 : carry,
                 breakEvery == null ? 0 : breakEvery,
                 maxDebt == null ? 90 : maxDebt,
-                pushupRate == null ? 5 : pushupRate);
+                pushupRate == null ? 5 : pushupRate,
+                openPause,
+                pauseSeconds == null ? 5 : pauseSeconds,
+                pauseSkipMinutes == null ? 1 : pauseSkipMinutes,
+                quietEnabled != null && quietEnabled,
+                quietStart == null ? 22 : quietStart,
+                quietEnd == null ? 7 : quietEnd,
+                schoolEnabled != null && schoolEnabled,
+                schoolStart == null ? 8 : schoolStart,
+                schoolEnd == null ? 14 : schoolEnd);
         call.resolve();
+    }
+
+    /** Re-evaluate at once, e.g. after a rep paid the lock away. */
+    @PluginMethod
+    public void refresh(PluginCall call) {
+        GuardService.refresh(getContext());
+        call.resolve();
+    }
+
+    /** Drops the old test debt and every borrow counter once. */
+    @PluginMethod
+    public void resetAccount(PluginCall call) {
+        GuardService.resetAccount(getContext());
+        call.resolve();
+    }
+
+    /** Openings, resisted opens and used minutes per app, last seven days. */
+    @PluginMethod
+    public void stats(PluginCall call) {
+        call.resolve(GuardService.statsSnapshot(getContext()));
     }
 
     @PluginMethod

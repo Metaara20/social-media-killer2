@@ -117,6 +117,10 @@ export interface GuardDay {
  * The day changed while nobody opened the app: yesterday's borrows become
  * debt for today, today's counters start at zero, and `reported` survives so
  * the app can still collect it and book it on the day it was borrowed.
+ *
+ * Debt is paid exactly once, by tomorrow's smaller allowance. It is therefore
+ * not carried a second time: whatever was owed yesterday is gone after the
+ * day it reduced.
  */
 export function rolloverDay(state: GuardDay, today: string): { state: GuardDay; changed: boolean } {
   if (state.day === today) return { state, changed: false };
@@ -127,8 +131,49 @@ export function rolloverDay(state: GuardDay, today: string): { state: GuardDay; 
       bonus: 0,
       carry: 0,
       borrowTotal: 0,
-      debtCarry: Math.max(0, whole(state.debtCarry)) + Math.max(0, whole(state.borrowTotal)),
+      debtCarry: Math.max(0, whole(state.borrowTotal)),
       reported: { ...state.reported },
     },
+  };
+}
+
+/** The one account the guard works with, in one place. */
+export interface AccountSummary {
+  /** Sum of all group limits. */
+  limit: number;
+  /** Minutes training earned today. */
+  earned: number;
+  /** Minutes carried over from yesterday (never negative). */
+  carry: number;
+  /** Minutes borrowed today. */
+  borrowed: number;
+  /** Yesterday's borrows that come off today. */
+  debt: number;
+  /** Minutes the watched apps were used today. */
+  used: number;
+  /** What the groups may use today in total. */
+  allowed: number;
+  /** What is left right now. */
+  left: number;
+}
+
+/**
+ * Gruppenlimits + verdient + Übertrag + geborgt - Schulden - genutzt.
+ * This is the single number the app shows and the guard enforces.
+ */
+export function accountSummary(input: BudgetInput): AccountSummary {
+  const rows = budgetRows(input);
+  const limit = rows.reduce((sum, row) => sum + row.limit, 0);
+  const used = rows.reduce((sum, row) => sum + row.used, 0);
+  const allowed = rows.reduce((sum, row) => sum + row.allowed, 0);
+  return {
+    limit,
+    earned: Math.max(0, whole(input.earned)),
+    carry: Math.max(0, whole(input.carry)),
+    borrowed: Math.max(0, whole(input.borrowedToday)),
+    debt: Math.max(0, whole(input.debtCarry)),
+    used,
+    allowed,
+    left: Math.max(0, allowed - used),
   };
 }

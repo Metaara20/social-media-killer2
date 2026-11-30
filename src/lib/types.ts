@@ -3,6 +3,9 @@ export type ActivityId = "pushup" | "squat" | "pullup";
 /** How far a push-up has to go before it counts. */
 export type PushupDepth = "easy" | "normal" | "strict";
 
+/** What covers the screen for a moment when a watched app opens. */
+export type OpenPauseType = "off" | "breath" | "mirror" | "intent" | "task";
+
 export interface ActivityDef {
   id: ActivityId;
   label: string;
@@ -61,6 +64,20 @@ export interface Settings {
   pushupDepth: PushupDepth;
   /** Watched apps, grouped, each group with its own daily limit. */
   groups: AppGroup[];
+  /** Pause before scrolling starts when a watched app opens. */
+  openPause: OpenPauseType;
+  /** Seconds the opening breath (and the mirror) stays on screen. */
+  pauseSeconds: number;
+  /** Coming back inside this many minutes skips the opening pause. */
+  pauseSkipMinutes: number;
+  /** Quiet hours: watched apps are locked for the whole window. */
+  quietEnabled: boolean;
+  quietStart: number;
+  quietEnd: number;
+  /** School window, locked as well (e.g. 8-14). */
+  schoolEnabled: boolean;
+  schoolStart: number;
+  schoolEnd: number;
 }
 
 export interface DayRecord {

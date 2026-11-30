@@ -1763,3 +1763,143 @@ input[type="range"]::-moz-range-thumb {
   gap: 10px;
   width: 100%;
 }
+
+/* ------------------------------------------------- one account + settings */
+
+.section-title {
+  margin: 24px 4px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #6e6e78;
+}
+
+.account-lines {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.home-line.dim {
+  margin-top: 0;
+  color: #5d5d67;
+}
+
+.train-now {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.62em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--lime);
+}
+
+.debug-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.debug-card summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 16px 18px;
+}
+
+.debug-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.debug-card details > *:not(summary) {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
+.debug-card details > *:last-child {
+  padding-bottom: 18px;
+}
+
+.debug-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 16px;
+}
+
+.hour-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.hour-select {
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.hour-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 13px;
+}
+
+.toggle-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--lime);
+}
+
+.download-apk {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  margin-top: 4px;
+}
+
+.stat-day {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.stat-day:first-of-type {
+  border-top: 0;
+}
+
+.stat-day-head {
+  margin-bottom: 4px;
+}
+
+.stat-app {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bg-1);
+}
+
+.stat-app .row-between {
+  font-size: 13px;
+}
+
+.stat-app .tiny {
+  margin-top: 2px;
+}

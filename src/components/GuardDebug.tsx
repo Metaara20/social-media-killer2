@@ -3,13 +3,23 @@ import { guardDebug, type GuardDebug } from "../lib/guard";
 
 const OVERLAYS: Record<string, string> = {
   block: "Sperrbild ist zu sehen",
+  open: "Öffnungs-Pause ist zu sehen",
   breath: "Atem-Pause ist zu sehen",
+  hint: "Kurzer Hinweis",
   "": "Nichts überdeckt",
 };
 
+const PAUSES: Record<string, string> = {
+  off: "aus",
+  breath: "Atmen",
+  mirror: "Spiegel",
+  intent: "Absicht",
+  task: "Aufgabe",
+};
+
 /**
- * Plain read-out of the guard's last tick: which app it thinks is in front,
- * which group that app belongs to and what it has counted today.
+ * Small read-out of the guard's last tick: the whole account in one place, so
+ * it is obvious why something is locked. No arithmetic of its own.
  */
 export function GuardDebugCard() {
   const [data, setData] = useState<GuardDebug | null>(null);
@@ -34,53 +44,89 @@ export function GuardDebugCard() {
   const updated = data.updatedAt ? new Date(data.updatedAt).toLocaleTimeString() : "—";
 
   return (
-    <section className="card">
-      <div className="row-between">
-        <span className="label">Wächter-Debug</span>
-        <span className="label dim">{data.running ? "läuft" : "gestoppt"}</span>
-      </div>
+    <section className="card debug-card">
+      <details>
+        <summary className="row-between">
+          <span className="label">Diagnose</span>
+          <span className="label dim">{data.running ? "läuft" : "gestoppt"}</span>
+        </summary>
 
-      <div className="debug-row">
-        <span>Im Vordergrund</span>
-        <b>{data.foregroundLabel || "—"}</b>
-      </div>
-      <div className="debug-row">
-        <span>Paket</span>
-        <b>{data.foreground || "—"}</b>
-      </div>
-      <div className="debug-row">
-        <span>Gruppe</span>
-        <b>{data.groupName || "nicht beobachtet"}</b>
-      </div>
-      <div className="debug-row">
-        <span>Gezählt</span>
-        <b>{data.groupId ? `${data.used} von ${data.allowed} Min` : "—"}</b>
-      </div>
-      <div className="debug-row">
-        <span>Übrig</span>
-        <b>{data.groupId ? `${Math.max(0, data.allowed - data.used)} Min` : "—"}</b>
-      </div>
-      <div className="debug-row">
-        <span>Bildschirm</span>
-        <b>{OVERLAYS[data.overlay] ?? data.overlay}</b>
-      </div>
-
-      {data.groups.map((group) => (
-        <div className="debug-row" key={group.id}>
-          <span>{group.name}</span>
-          <b>
-            {group.used} / {group.allowed} min
-          </b>
+        <div className="debug-grid">
+          <div className="debug-row">
+            <span>Limit</span>
+            <b>{data.limit} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Verdient</span>
+            <b>+{data.bonus} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Übertrag</span>
+            <b>+{data.carry} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Geborgt</span>
+            <b>+{data.borrowed} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Schulden</span>
+            <b>−{data.debt} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Genutzt</span>
+            <b>{data.used} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Erlaubt</span>
+            <b>{data.totalAllowed} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Übrig</span>
+            <b>{data.totalLeft} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>App im Vordergrund</span>
+            <b>{data.foregroundLabel || "—"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Paket</span>
+            <b>{data.foreground || "—"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Gruppe</span>
+            <b>{data.groupName || "nicht beobachtet"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Overlay</span>
+            <b>{OVERLAYS[data.overlay] ?? data.overlay}</b>
+          </div>
+          <div className="debug-row">
+            <span>Öffnungs-Pause</span>
+            <b>{PAUSES[data.pause] ?? (data.pause || "—")}</b>
+          </div>
+          <div className="debug-row">
+            <span>Heute geöffnet</span>
+            <b>{data.opens}×</b>
+          </div>
         </div>
-      ))}
 
-      <p className="tiny">
-        Letzte Prüfung {updated} · Trainingsbonus {data.bonus} Min · Pause alle{" "}
-        {data.breakEvery || "—"} Min. Aktualisiert alle 2 Sekunden, solange dieser Bildschirm offen ist.
-      </p>
-      <button className="btn" onClick={() => void guardDebug().then(setData)}>
-        Jetzt aktualisieren
-      </button>
+        {data.groups.map((group) => (
+          <div className="debug-row" key={group.id}>
+            <span>{group.name}</span>
+            <b>
+              {group.used} / {group.allowed} Min
+            </b>
+          </div>
+        ))}
+
+        <p className="tiny">
+          Letzte Prüfung {updated} · Pause alle {data.breakEvery || "—"} Min. Aktualisiert alle 2 Sekunden, solange
+          dieser Bildschirm offen ist.
+        </p>
+        <button className="btn" onClick={() => void guardDebug().then(setData)}>
+          Jetzt aktualisieren
+        </button>
+      </details>
     </section>
   );
 }
