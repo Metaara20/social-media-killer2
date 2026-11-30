@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { guardDebug, type GuardDebug } from "../lib/guard";
 
 const OVERLAYS: Record<string, string> = {
-  block: "Lock screen is showing",
-  breath: "Breathing pause is showing",
-  "": "Nothing covered",
+  block: "Sperrbild ist zu sehen",
+  breath: "Atem-Pause ist zu sehen",
+  "": "Nichts überdeckt",
 };
 
 /**
@@ -36,32 +36,32 @@ export function GuardDebugCard() {
   return (
     <section className="card">
       <div className="row-between">
-        <span className="label">Guard debug</span>
-        <span className="label dim">{data.running ? "running" : "stopped"}</span>
+        <span className="label">Wächter-Debug</span>
+        <span className="label dim">{data.running ? "läuft" : "gestoppt"}</span>
       </div>
 
       <div className="debug-row">
-        <span>In front</span>
+        <span>Im Vordergrund</span>
         <b>{data.foregroundLabel || "—"}</b>
       </div>
       <div className="debug-row">
-        <span>Package</span>
+        <span>Paket</span>
         <b>{data.foreground || "—"}</b>
       </div>
       <div className="debug-row">
-        <span>Group</span>
-        <b>{data.groupName || "not watched"}</b>
+        <span>Gruppe</span>
+        <b>{data.groupName || "nicht beobachtet"}</b>
       </div>
       <div className="debug-row">
-        <span>Counted</span>
-        <b>{data.groupId ? `${data.used} of ${data.allowed} min` : "—"}</b>
+        <span>Gezählt</span>
+        <b>{data.groupId ? `${data.used} von ${data.allowed} Min` : "—"}</b>
       </div>
       <div className="debug-row">
-        <span>Left</span>
-        <b>{data.groupId ? `${Math.max(0, data.allowed - data.used)} min` : "—"}</b>
+        <span>Übrig</span>
+        <b>{data.groupId ? `${Math.max(0, data.allowed - data.used)} Min` : "—"}</b>
       </div>
       <div className="debug-row">
-        <span>Screen</span>
+        <span>Bildschirm</span>
         <b>{OVERLAYS[data.overlay] ?? data.overlay}</b>
       </div>
 
@@ -75,11 +75,11 @@ export function GuardDebugCard() {
       ))}
 
       <p className="tiny">
-        Last check {updated} · training bonus {data.bonus} min · pause every{" "}
-        {data.breakEvery || "—"} min. Updates every 2 seconds while this screen is open.
+        Letzte Prüfung {updated} · Trainingsbonus {data.bonus} Min · Pause alle{" "}
+        {data.breakEvery || "—"} Min. Aktualisiert alle 2 Sekunden, solange dieser Bildschirm offen ist.
       </p>
       <button className="btn" onClick={() => void guardDebug().then(setData)}>
-        Refresh now
+        Jetzt aktualisieren
       </button>
     </section>
   );

@@ -1,21 +1,30 @@
 package app.socialmediakiller;
 
+import android.app.Activity;
 import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Process;
 import android.provider.Settings;
+
+import androidx.activity.result.ActivityResult;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -121,11 +130,16 @@ public class GuardPlugin extends Plugin {
         Integer bonus = call.getInt("bonus");
         Integer breakEvery = call.getInt("breakEvery");
 
+        Integer maxDebt = call.getInt("maxDebt");
+        Integer pushupRate = call.getInt("pushupRate");
+
         GuardService.saveConfig(
                 getContext(),
                 groups == null ? "[]" : groups,
                 bonus == null ? 0 : bonus,
-                breakEvery == null ? 0 : breakEvery);
+                breakEvery == null ? 0 : breakEvery,
+                maxDebt == null ? 90 : maxDebt,
+                pushupRate == null ? 5 : pushupRate);
         call.resolve();
     }
 
@@ -153,6 +167,116 @@ public class GuardPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("tab", GuardService.takeOpenTab(getContext()));
         call.resolve(result);
+    }
+
+
+    /** "15 Min borgen" from the app itself, with the same debt limit as the lock screen. */
+    @PluginMethod
+    public void borrow(PluginCall call) {
+        Integer minutes = call.getInt("minutes");
+        JSObject result = new JSObject();
+        result.put("ok", GuardService.borrow(getContext(), minutes == null ? 15 : minutes));
+        call.resolve(result);
+    }
+
+    /** Reopens the app that was covered last, so training ends where scrolling stopped. */
+    @PluginMethod
+    public void openLastBlocked(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("ok", GuardService.openLastBlocked(getContext()));
+        call.resolve(result);
+    }
+
+    private boolean lockImageExists() {
+        File file = new File(getContext().getFilesDir(), "lock.jpg");
+        return file.exists() && file.length() > 0;
+    }
+
+    @PluginMethod
+    public void lockImage(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("custom", lockImageExists());
+        call.resolve(result);
+    }
+
+    /** Gallery picker; the picture is scaled down and stored in filesDir. */
+    @PluginMethod
+    public void pickLockImage(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        startActivityForResult(call, intent, "lockImagePicked");
+    }
+
+    @ActivityCallback
+    private void lockImagePicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri uri = result.getData() == null ? null : result.getData().getData();
+        if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
+            JSObject response = new JSObject();
+            response.put("custom", lockImageExists());
+            call.resolve(response);
+            return;
+        }
+        if (!storeLockImage(uri)) {
+            call.reject("Bild konnte nicht gespeichert werden");
+            return;
+        }
+        GuardService.markDirty();
+        JSObject response = new JSObject();
+        response.put("custom", true);
+        call.resolve(response);
+    }
+
+    @PluginMethod
+    public void clearLockImage(PluginCall call) {
+        File file = new File(getContext().getFilesDir(), "lock.jpg");
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+        GuardService.markDirty();
+        call.resolve();
+    }
+
+    /**
+     * Max 1600 px on the long edge, JPEG in filesDir: small enough to draw
+     * instantly on the lock screen, big enough for any phone.
+     */
+    private boolean storeLockImage(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream probe = getContext().getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(probe, null, bounds);
+            }
+            int longest = Math.max(bounds.outWidth, bounds.outHeight);
+            int sample = 1;
+            while (longest > 0 && longest / (sample * 2) >= 1600) sample *= 2;
+
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            Bitmap source;
+            try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                source = BitmapFactory.decodeStream(in, null, options);
+            }
+            if (source == null) return false;
+
+            int wide = source.getWidth();
+            int tall = source.getHeight();
+            float scale = Math.min(1f, 1600f / Math.max(wide, tall));
+            Bitmap stored = scale < 1f
+                    ? Bitmap.createScaledBitmap(source,
+                        Math.max(1, Math.round(wide * scale)),
+                        Math.max(1, Math.round(tall * scale)), true)
+                    : source;
+
+            File target = new File(getContext().getFilesDir(), "lock.jpg");
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                stored.compress(Bitmap.CompressFormat.JPEG, 88, out);
+            }
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
     }
 
     /** Minutes borrowed from the lock screen; the web ledger takes them over. */

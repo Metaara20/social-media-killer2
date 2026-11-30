@@ -11,24 +11,24 @@ export interface ActivityDef {
 export const ACTIVITIES: ActivityDef[] = [
   {
     id: "pushup",
-    label: "Push-ups",
-    plural: "push-ups",
+    label: "Liegestütze",
+    plural: "Liegestütze",
     emoji: "💪",
-    frameHint: "Phone on the floor in front of you, propped up. Stay facing it — no lying sideways needed.",
+    frameHint: "Handy auf den Boden, anlehnen, eine Armlänge entfernt. Blick zur Kamera.",
   },
   {
     id: "squat",
-    label: "Squats",
-    plural: "squats",
+    label: "Kniebeugen",
+    plural: "Kniebeugen",
     emoji: "🦵",
-    frameHint: "Phone propped up in front of you, about 2 m away. Head to feet in the shot.",
+    frameHint: "Handy etwa 2 m entfernt aufstellen. Kopf bis Füße im Bild.",
   },
   {
     id: "pullup",
-    label: "Pull-ups",
-    plural: "pull-ups",
+    label: "Klimmzüge",
+    plural: "Klimmzüge",
     emoji: "🏋️",
-    frameHint: "Phone in front of the bar. Hands and shoulders in the shot.",
+    frameHint: "Handy vor der Stange. Hände und Schultern im Bild.",
   },
 ];
 

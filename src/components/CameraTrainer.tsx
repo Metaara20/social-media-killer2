@@ -1,45 +1,97 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DrawingUtils, PoseLandmarker } from "@mediapipe/tasks-vision";
-import { PROMPTS, RepCounter, TIPS, getPoseLandmarker, readFrame, type Landmark } from "../lib/pose";
-import type { ActivityDef } from "../lib/types";
+import { RepSession, type Landmark } from "../lib/counting";
+import { getPoseLandmarker, type PosePrecision } from "../lib/pose";
+import { ACTIVITIES, type ActivityDef, type ActivityId } from "../lib/types";
 
 interface Props {
   activity: ActivityDef;
+  /** Minutes one rep is worth, so the HUD can show what is being earned. */
+  rate: number;
   onRep: (reps: number) => void;
+  /** X in the corner: the session is over, the caller shows the summary. */
+  onEnd: () => void;
+  onPick: (id: ActivityId) => void;
 }
 
 type Status = "starting" | "ready" | "error";
 type Stage = "camera" | "model" | "ready";
 
+const PRECISION_KEY = "smk.precision";
+const SPEECH_KEY = "smk.speech";
+
+function readPrecision(): PosePrecision {
+  try {
+    return localStorage.getItem(PRECISION_KEY) === "full" ? "full" : "lite";
+  } catch {
+    return "lite";
+  }
+}
+
+function readSpeech(): boolean {
+  try {
+    return localStorage.getItem(SPEECH_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
 function describeError(error: unknown): string {
   const name = (error as { name?: string } | null)?.name ?? "";
   const message = error instanceof Error ? error.message : String(error);
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Camera permission was denied. Allow camera access for this site in your browser settings, then try again — or count manually below.";
+    return "Keine Kamera-Erlaubnis. Erlaube den Zugriff in den Einstellungen und starte noch einmal.";
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") {
-    return "No usable camera found on this device. Count manually below instead.";
+    return "Keine Kamera gefunden.";
   }
   if (name === "NotReadableError") {
-    return "The camera is busy in another app. Close that app and try again.";
+    return "Die Kamera ist von einer anderen App belegt. Schließe sie und versuch es noch einmal.";
   }
-  if (message.includes("getUserMedia") || message.includes("camera")) {
-    return message;
-  }
-  return "The camera could not start. Count manually below instead.";
+  if (message.includes("getUserMedia")) return message;
+  return "Die Kamera konnte nicht starten.";
+}
+
+const NUMBER_WORDS = [
+  "null",
+  "eins",
+  "zwei",
+  "drei",
+  "vier",
+  "fünf",
+  "sechs",
+  "sieben",
+  "acht",
+  "neun",
+  "zehn",
+  "elf",
+  "zwölf",
+];
+
+function repWord(reps: number): string {
+  return NUMBER_WORDS[reps] ?? String(reps);
 }
 
 /**
- * Live camera coach: the video and the skeleton are both mirrored, so what you
- * see on screen matches what you are doing in front of the phone.
+ * Full-screen camera coach: the video and the skeleton are both mirrored, so
+ * what you see matches what you are doing. Counting lives in lib/counting.ts;
+ * this component only feeds it frames, speaks, and draws the numbers large
+ * enough to read from a metre away.
  */
-export function CameraTrainer({ activity, onRep }: Props) {
+export function CameraTrainer({ activity, rate, onRep, onEnd, onPick }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sessionRef = useRef<RepSession | null>(null);
   const repHandler = useRef(onRep);
+  const audioRef = useRef<AudioContext | null>(null);
+  const lastHint = useRef({ text: "", at: 0 });
+  const [precision, setPrecision] = useState<PosePrecision>(readPrecision);
+  const [speech, setSpeech] = useState(readSpeech);
+  const speechRef = useRef(speech);
+  const [sheet, setSheet] = useState(false);
+  const [debug, setDebug] = useState(false);
   const [status, setStatus] = useState<Status>("starting");
   const [stage, setStage] = useState<Stage>("camera");
-  const [waited, setWaited] = useState(false);
   const [error, setError] = useState("");
   const [hud, setHud] = useState({
     reps: 0,
@@ -47,22 +99,93 @@ export function CameraTrainer({ activity, onRep }: Props) {
     hint: "",
     ok: false,
     angle: null as number | null,
-    prompt: PROMPTS[activity.id].start,
+    drop: null as number | null,
+    prompt: "Such die Kamera",
+    notice: "",
+    calibrating: activity.id === "pushup",
   });
 
   useEffect(() => {
     repHandler.current = onRep;
   }, [onRep]);
 
-  // A permission prompt that nobody answers would otherwise spin forever.
   useEffect(() => {
-    if (status !== "starting" || stage !== "camera") {
-      setWaited(false);
-      return;
+    speechRef.current = speech;
+    try {
+      localStorage.setItem(SPEECH_KEY, speech ? "on" : "off");
+    } catch {
+      // private mode: the choice just won't survive a reload
     }
-    const id = setTimeout(() => setWaited(true), 3500);
-    return () => clearTimeout(id);
-  }, [status, stage]);
+    if (!speech) window.speechSynthesis?.cancel();
+  }, [speech]);
+
+  const speak = useCallback((text: string, interrupt = false) => {
+    if (!speechRef.current || !text) return;
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    if (interrupt) synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "de-DE";
+    utterance.rate = interrupt ? 1 : 1.15;
+    utterance.pitch = 1;
+    synth.speak(utterance);
+  }, []);
+
+  const beep = useCallback(() => {
+    try {
+      const Ctx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioRef.current) audioRef.current = new Ctx();
+      const ctx = audioRef.current;
+      void ctx.resume();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.09);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.1);
+    } catch {
+      // no sound available: the count still works
+    }
+  }, []);
+
+  const choosePrecision = (next: PosePrecision) => {
+    setPrecision(next);
+    try {
+      localStorage.setItem(PRECISION_KEY, next);
+    } catch {
+      // private mode: the choice just won't survive a reload
+    }
+  };
+
+  // Keep the screen on for the whole session.
+  useEffect(() => {
+    let stopped = false;
+    let sentinel: WakeLockSentinel | null = null;
+    const request = async () => {
+      try {
+        sentinel = (await navigator.wakeLock?.request("screen")) ?? null;
+      } catch {
+        // power saving mode: the phone may dim, the count still runs
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && !stopped) void request();
+    };
+    void request();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      void sentinel?.release().catch(() => undefined);
+    };
+  }, []);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -71,14 +194,15 @@ export function CameraTrainer({ activity, onRep }: Props) {
     let lastVideoTime = -1;
     let lastHudAt = 0;
     let seenReps = 0;
-    const counter = new RepCounter(activity.id);
+    const session = new RepSession(activity.id);
+    sessionRef.current = session;
     const startedAt = performance.now();
 
     const run = async () => {
       try {
         setStatus("starting");
         if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error("This browser cannot open the camera. Open the app over HTTPS or on localhost.");
+          throw new Error("Dieser Browser kann keine Kamera öffnen. Nutze die App oder localhost.");
         }
         stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
@@ -90,7 +214,7 @@ export function CameraTrainer({ activity, onRep }: Props) {
         await video.play();
         if (cancelled) return;
         setStage("model");
-        const landmarker = await getPoseLandmarker();
+        const landmarker = await getPoseLandmarker(precision);
         if (cancelled) return;
         setStage("ready");
 
@@ -118,27 +242,39 @@ export function CameraTrainer({ activity, onRep }: Props) {
           if (!g) return;
 
           let landmarks: Landmark[] | undefined;
+          let world: Landmark[] | undefined;
           try {
             const result = landmarker.detectForVideo(v, performance.now());
             landmarks = result.landmarks?.[0] as unknown as Landmark[] | undefined;
+            world = result.worldLandmarks?.[0] as unknown as Landmark[] | undefined;
           } catch {
             return;
           }
 
           g.clearRect(0, 0, c.width, c.height);
           if (landmarks) {
-            draw.drawConnectors(landmarks as never, PoseLandmarker.POSE_CONNECTIONS, { color: "#c8fa4b", lineWidth: 4 });
-            draw.drawLandmarks(landmarks as never, { color: "#0a0a0b", fillColor: "#c8fa4b", radius: 4, lineWidth: 2 });
+            draw.drawConnectors(landmarks as never, PoseLandmarker.POSE_CONNECTIONS, {
+              color: "#c8fa4b",
+              lineWidth: 4,
+            });
+            draw.drawLandmarks(landmarks as never, {
+              color: "#0a0a0b",
+              fillColor: "#c8fa4b",
+              radius: 4,
+              lineWidth: 2,
+            });
           }
 
-          const output = counter.update(readFrame(activity.id, landmarks), performance.now() - startedAt);
+          const output = session.update(landmarks, world, performance.now() - startedAt);
           if (output.reps > seenReps) {
             repHandler.current(output.reps - seenReps);
             seenReps = output.reps;
+            beep();
+            speak(repWord(output.reps));
           }
 
           const now = performance.now();
-          if (now - lastHudAt > 120) {
+          if (now - lastHudAt > 100) {
             lastHudAt = now;
             setHud({
               reps: output.reps,
@@ -146,7 +282,10 @@ export function CameraTrainer({ activity, onRep }: Props) {
               hint: output.hint,
               ok: output.ok,
               angle: output.angle,
-              prompt: output.ok ? counter.prompt() : output.hint,
+              drop: output.drop,
+              prompt: output.prompt,
+              notice: output.notice,
+              calibrating: output.calibrating,
             });
           }
         };
@@ -164,57 +303,129 @@ export function CameraTrainer({ activity, onRep }: Props) {
       cancelled = true;
       cancelAnimationFrame(frame);
       stream?.getTracks().forEach((track) => track.stop());
+      if (sessionRef.current === session) sessionRef.current = null;
+      window.speechSynthesis?.cancel();
     };
-  }, [activity.id]);
+  }, [activity.id, precision, beep, speak]);
+
+  // Say the corrections out loud, but not on every frame and not while the
+  // phone is busy telling you the rep number.
+  useEffect(() => {
+    if (status !== "ready") return;
+    if (hud.ok && !hud.calibrating) return;
+    const text = hud.prompt;
+    if (!text) return;
+    const now = performance.now();
+    if (text === lastHint.current.text && now - lastHint.current.at < 6000) return;
+    lastHint.current = { text, at: now };
+    speak(text, true);
+  }, [hud.ok, hud.calibrating, hud.prompt, status, speak]);
+
+  const recalibrate = () => {
+    sessionRef.current?.resetCalibration();
+    setSheet(false);
+  };
 
   return (
-    <section className="card camera-card">
-      <div className="camera-frame">
-        <video ref={videoRef} className="camera-video" playsInline muted autoPlay />
-        <canvas ref={canvasRef} className="camera-canvas" />
-        {status !== "ready" && (
-          <div className="camera-overlay">
-            {status === "starting" ? (
-              <div className="camera-loading">
-                <span className="spinner" aria-label="Starting camera" />
-                <p className="camera-error">
-                  {stage === "model"
-                    ? "Loading the rep counter — one time only, about 6 MB."
-                    : waited
-                      ? "Waiting for camera permission. Allow it in the browser prompt, or count by hand below."
-                      : "Starting camera…"}
-                </p>
-              </div>
-            ) : (
-              <p className="camera-error">{error}</p>
-            )}
-          </div>
-        )}
-        {status === "ready" && (
-          <>
-            <div className={`camera-prompt${hud.ok ? "" : " warn"}`}>{hud.ok ? hud.prompt : hud.hint || hud.prompt}</div>
-            <div className="camera-reps">
-              <span className="camera-reps-num">{hud.reps}</span>
-              <span className="camera-reps-label">{activity.plural}</span>
-            </div>
-            {hud.angle !== null && <div className="camera-angle-num">{hud.angle}°</div>}
-            {hud.meter !== null && (
-              <div className="camera-angle">
-                <span className="camera-angle-fill" style={{ width: `${hud.meter}%` }} />
-              </div>
-            )}
-          </>
-        )}
-      </div>
-      {hud.reps === 0 ? (
-        <ol className="camera-tips">
-          {TIPS[activity.id].map((tip) => (
-            <li key={tip}>{tip}</li>
+    <div className="train-full">
+      <video ref={videoRef} className="train-video" playsInline muted autoPlay />
+      <canvas ref={canvasRef} className="train-canvas" />
+      <div className="train-scrim" />
+
+      <div className="train-top">
+        <button className="train-icon" onClick={onEnd} aria-label="Training beenden">
+          ✕
+        </button>
+        <div className="train-chips">
+          {ACTIVITIES.map((item) => (
+            <button
+              key={item.id}
+              className={`train-chip ${item.id === activity.id ? "active" : ""}`}
+              onClick={() => onPick(item.id)}
+              aria-pressed={item.id === activity.id}
+            >
+              <span aria-hidden="true">{item.emoji}</span>
+            </button>
           ))}
-        </ol>
-      ) : (
-        <p className="hint-line">{activity.frameHint}</p>
+        </div>
+        <div className="train-tools">
+          <button
+            className={`train-icon ${speech ? "on" : ""}`}
+            onClick={() => setSpeech((on) => !on)}
+            aria-label={speech ? "Sprachausgabe aus" : "Sprachausgabe an"}
+          >
+            {speech ? "🔊" : "🔇"}
+          </button>
+          <button className="train-icon" onClick={() => setSheet((on) => !on)} aria-label="Kamera-Optionen">
+            ⚙
+          </button>
+        </div>
+      </div>
+
+      {sheet && (
+        <div className="train-sheet">
+          <button
+            className="camera-option"
+            onClick={() => choosePrecision(precision === "full" ? "lite" : "full")}
+          >
+            {precision === "full" ? "Genau: an (langsamer)" : "Genau: aus (schneller)"}
+          </button>
+          <button className="camera-option" onClick={() => setDebug((on) => !on)}>
+            {debug ? "Rohwerte aus" : "Rohwerte an"}
+          </button>
+          {activity.id === "pushup" && !hud.calibrating && (
+            <button className="camera-option" onClick={recalibrate}>
+              Neu kalibrieren
+            </button>
+          )}
+        </div>
       )}
-    </section>
+
+      {status !== "ready" ? (
+        <div className="train-loading">
+          {status === "starting" ? (
+            <>
+              <span className="spinner" aria-label="Kamera startet" />
+              <p className="train-loading-text">
+                {stage === "model"
+                  ? "Zähler wird geladen – nur beim ersten Mal."
+                  : "Kamera startet …"}
+              </p>
+            </>
+          ) : (
+            <p className="train-loading-text">{error}</p>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className={`train-prompt ${hud.ok ? "" : "warn"}`}>
+            {hud.ok ? hud.prompt : hud.prompt || hud.hint}
+          </div>
+          {hud.notice && <div className="train-notice">{hud.notice}</div>}
+
+          <div className="train-hud">
+            <div className="train-reps" key={hud.reps}>
+              {hud.reps}
+            </div>
+            <div className="train-earn">+{hud.reps * rate} Min</div>
+            <div className="train-meter">
+              <span
+                className="train-meter-fill"
+                style={{ width: `${Math.max(0, Math.min(100, hud.meter ?? 0))}%` }}
+              />
+            </div>
+            <div className="train-meter-label">Tiefe</div>
+          </div>
+
+          {debug && (
+            <div className="camera-debug">
+              <span>Winkel {hud.angle ?? "–"}°</span>
+              <span>Tiefe {hud.drop !== null ? hud.drop.toFixed(2) : "–"}</span>
+              <span>{hud.ok ? (hud.calibrating ? "kalibriert" : "erkannt") : "kein Signal"}</span>
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }

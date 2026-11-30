@@ -63,6 +63,7 @@ Open the printed `http://127.0.0.1:5173` URL. Camera access works on `localhost`
 ```bash
 bun run build     # typecheck + production build into dist/
 bun run preview   # serve the built app locally
+bun test          # counting logic against synthetic landmark sequences
 ```
 
 ## How it works
@@ -75,13 +76,22 @@ bun run preview   # serve the built app locally
 
 ## How the counting works
 
-`@mediapipe/tasks-vision` runs a pose model (`public/models/pose_landmarker_lite.task`) directly on the device — no video ever leaves the phone. The counter reads joint angles, smooths them, and counts a rep each time the joint goes from extended to bent and back:
+`@mediapipe/tasks-vision` runs a pose model directly on the device — no video ever leaves the phone. Two models ship with the app: `pose_landmarker_lite.task` (fast) and `pose_landmarker_full.task` (more accurate, especially for arms pointing at the camera). Switch between them right under the camera preview; the choice is remembered.
 
-- push-ups: elbow angle (bottom around 100°, top around 145°),
-- squats: knee angle (bottom around 105°, top around 158°),
-- pull-ups: elbow angle (bottom around 90°, top around 148°).
+All counting lives in `src/lib/counting.ts` and is unit-tested with synthetic landmark sequences (`bun test`).
 
-A rep only counts when the joint reaches the bottom, stays there for at least 300 ms and then clearly extends again, and no two reps can land within 700 ms of each other. The gap between the two thresholds is wide on purpose: a joint hovering at the edge of one threshold — the usual cause of phantom reps — cannot complete a cycle. If the pose gets lost for about a second the half-finished rep is dropped. The HUD shows the live angle, and when something is missing (hands, shoulders, feet, distance) it says what to fix instead of counting.
+**Push-ups need two signals to agree:**
+
+1. the 3D elbow angle, computed from the world landmarks (real metres, not the noisy image depth),
+2. the shoulders actually travelling down towards the hands — the vertical shoulder-to-hand distance divided by shoulder width.
+
+Both signals are smoothed with a One-Euro filter and turned into one progress value (the weaker of the two). Bending your arms in the air, kneeling, or just waving at the phone can satisfy the elbow but not the drop, so it no longer counts.
+
+At the start you hold the top of the push-up for about a second. That becomes the calibration: the bottom is where the elbow has folded ~55° further and the shoulders have covered ~65 % of the way down, so the thresholds fit your arms and camera angle instead of fixed degrees. When hips and ankles are visible the plank line (shoulder–hip–ankle) must stay straighter than 150°; from the front, where the hips are hidden, the hands have to stay planted while the chest moves.
+
+**Squats and pull-ups** keep the joint-angle method with fixed thresholds (knee 105°/158°, elbow 90°/148°), also smoothed.
+
+A rep counts once the bottom is seen in at least two frames and the movement returns to the top; two reps are always at least 400 ms apart. Holding at the bottom is no longer required, so quick reps are not swallowed. A short tracking loss (up to 1.5 s) holds the half-finished rep; only a longer loss drops it. A dip that stops halfway shows "Too shallow — not counted" instead of adding a rep. The HUD shows the live angle, the movement bar, and what to fix when something is missing (hands, shoulders, hips, distance).
 
 If the camera cannot see you properly the HUD tells you what to fix. If the camera is unavailable there is a manual counter — the app never stops you training because of a browser quirk.
 
@@ -93,7 +103,9 @@ A website cannot block TikTok or Instagram, and no browser can. This app counts 
 
 ```
 src/lib/store.ts       ledger: allowance, earnings, sessions, debt carry-over
-src/lib/pose.ts        pose loading, joint angles, rep state machine
+src/lib/pose.ts        model loading (lite / full)
+src/lib/counting.ts    filters, calibration, rep state machine (unit-tested)
+tests/                 synthetic push-up sequences for the counter
 src/components/        camera + skeleton overlay
 src/views/             Home, Train, Stats, Settings
 public/wasm            MediaPipe wasm runtime (self-hosted, works offline)

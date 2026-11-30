@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { useApp } from "../lib/store";
+import { stopSession, useApp } from "../lib/store";
 import { useNow } from "../lib/useNow";
 
 /**
- * Every N minutes of a scrolling session, a short breathing pause covers the
- * screen. It cannot stop the video behind it (a website cannot reach other
- * apps) — inside this app it covers the session screen, which is the nudge.
+ * Every N minutes of a scrolling session a short breathing pause covers the
+ * screen: the ring grows for three seconds, then you decide. Buttons only show
+ * up after the three seconds, and after fifteen more everything continues by
+ * itself. A website cannot reach other apps, so this is the in-app nudge.
  */
 export function BreathBreak() {
   const state = useApp();
@@ -15,7 +16,8 @@ export function BreathBreak() {
 
   const [seen, setSeen] = useState(0);
   const [open, setOpen] = useState(false);
-  const [phase, setPhase] = useState<"in" | "out" | "done">("in");
+  const [count, setCount] = useState(3);
+  const [ready, setReady] = useState(false);
 
   const index = session && every > 0 ? Math.floor((now - session.startedAt) / (every * 60_000)) : 0;
 
@@ -33,12 +35,15 @@ export function BreathBreak() {
 
   useEffect(() => {
     if (!open) return;
-    setPhase("in");
-    const out = setTimeout(() => setPhase("out"), 3000);
-    const done = setTimeout(() => setPhase("done"), 6000);
-    const close = setTimeout(() => setOpen(false), 8500);
+    setReady(false);
+    setCount(3);
+    const one = setTimeout(() => setCount(2), 1000);
+    const two = setTimeout(() => setCount(1), 2000);
+    const done = setTimeout(() => setReady(true), 3000);
+    const close = setTimeout(() => setOpen(false), 18_000);
     return () => {
-      clearTimeout(out);
+      clearTimeout(one);
+      clearTimeout(two);
       clearTimeout(done);
       clearTimeout(close);
     };
@@ -49,18 +54,29 @@ export function BreathBreak() {
   return (
     <div className="break-overlay" role="dialog" aria-live="polite">
       <div>
-        <div className={`break-ring ${phase}`}>
-          <span className="break-count">{phase === "done" ? "✓" : phase === "in" ? "3" : "2"}</span>
+        <div className={`break-ring ${ready ? "done" : "out"}`}>
+          <span className="break-count">{ready ? "✓" : count}</span>
         </div>
-        <h2 className="break-title">
-          {phase === "in" ? "Breathe in" : phase === "out" ? "Breathe out" : "That's it"}
-        </h2>
-        <p className="break-sub">
-          {phase === "done" ? "Three slow breaths beat a fast feed." : "Three seconds, slowly, through your nose."}
-        </p>
-        <button className="btn" onClick={() => setOpen(false)}>
-          Back to my time
-        </button>
+        <h2 className="break-title">{ready ? "Und?" : "Atme ein"}</h2>
+        <p className="break-sub">{ready ? "Willst du wirklich weiterscrollen?" : "Drei Sekunden, langsam durch die Nase."}</p>
+        {ready ? (
+          <>
+            <button
+              className="btn primary"
+              onClick={() => {
+                setOpen(false);
+                stopSession();
+              }}
+            >
+              Ich hör auf
+            </button>
+            <button className="btn ghost" onClick={() => setOpen(false)}>
+              Weiterschauen
+            </button>
+          </>
+        ) : (
+          <p className="break-sub">Kurz warten …</p>
+        )}
       </div>
     </div>
   );

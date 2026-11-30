@@ -1,49 +1,133 @@
 import { useEffect, useState } from "react";
 import { CameraTrainer } from "../components/CameraTrainer";
-import { addReps, todayOf, useApp } from "../lib/store";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
+import { addReps, todayOf, useApp } from "../lib/store";
+import { guardDebug, isNativeApp, openLastBlockedApp } from "../lib/guard";
 
-export function TrainView() {
+const ACTIVITY_KEY = "smk.lastActivity";
+
+function readActivity(): ActivityId {
+  try {
+    const saved = localStorage.getItem(ACTIVITY_KEY);
+    if (saved === "squat" || saved === "pullup" || saved === "pushup") return saved;
+  } catch {
+    // private mode: start with push-ups
+  }
+  return "pushup";
+}
+
+/**
+ * Training is either the full-screen camera or a plain card. The camera takes
+ * over the whole screen — no tabs, no header — because you are on the floor,
+ * two metres away, and only the number matters.
+ */
+export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDone?: () => void }) {
   const state = useApp();
-  const [activityId, setActivityId] = useState<ActivityId>("pushup");
-  const [camera, setCamera] = useState(true);
+  const [activityId, setActivityId] = useState<ActivityId>(readActivity);
+  const [camera, setCamera] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [sessionReps, setSessionReps] = useState(0);
-  const [flash, setFlash] = useState<{ id: number; text: string } | null>(null);
+  const [lastBlocked, setLastBlocked] = useState("");
 
   const activity = ACTIVITIES.find((item) => item.id === activityId) ?? ACTIVITIES[0];
   const rate = state.settings.perRep[activityId];
   const day = todayOf(state);
+  const earned = sessionReps * rate;
+
+  // "Trainieren" on the lock screen lands straight in the camera.
+  useEffect(() => {
+    if (autoStart > 0) {
+      setEnded(false);
+      setSessionReps(0);
+      setCamera(true);
+    }
+  }, [autoStart]);
 
   useEffect(() => {
-    if (!flash) return;
-    const id = setTimeout(() => setFlash(null), 1500);
-    return () => clearTimeout(id);
-  }, [flash]);
+    if (!isNativeApp()) return;
+    let alive = true;
+    void guardDebug().then((data) => {
+      if (alive && data?.lastBlockedLabel) setLastBlocked(data.lastBlockedLabel);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [ended]);
 
   const pickActivity = (id: ActivityId) => {
+    if (id === activityId) return;
     setActivityId(id);
     setSessionReps(0);
+    try {
+      localStorage.setItem(ACTIVITY_KEY, id);
+    } catch {
+      // private mode: the choice just won't survive a reload
+    }
   };
 
   const award = (reps: number) => {
     if (reps <= 0) return;
     addReps(activityId, reps);
     setSessionReps((count) => count + reps);
-    setFlash({ id: Date.now(), text: `+${reps * rate} min` });
   };
 
   const undo = () => {
     if (sessionReps <= 0) return;
     addReps(activityId, -1);
     setSessionReps((count) => Math.max(0, count - 1));
-    setFlash(null);
   };
+
+  if (camera) {
+    return (
+      <CameraTrainer
+        activity={activity}
+        rate={rate}
+        onRep={award}
+        onPick={pickActivity}
+        onEnd={() => {
+          setCamera(false);
+          setEnded(true);
+        }}
+      />
+    );
+  }
+
+  if (ended) {
+    return (
+      <div className="train-full train-end">
+        <div className="train-end-inner">
+          <span className="train-end-kicker">
+            {activity.emoji} {sessionReps} {sessionReps === 1 ? "Wiederholung" : "Wiederholungen"}
+          </span>
+          <div className="train-end-plus">+{earned} Min</div>
+          <p className="train-end-sub">verdient</p>
+          <div className="train-end-actions">
+            {lastBlocked && (
+              <button className="btn primary" onClick={() => void openLastBlockedApp()}>
+                Zurück zu {lastBlocked}
+              </button>
+            )}
+            <button
+              className={`btn ${lastBlocked ? "ghost" : "primary"}`}
+              onClick={() => {
+                setEnded(false);
+                setSessionReps(0);
+                onDone?.();
+              }}
+            >
+              Fertig
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="view">
       <header className="page-head">
-        <h1 className="page-title">Train</h1>
-        <p className="page-sub">Every rep is screen time. No rep, no scroll.</p>
+        <h1 className="page-title">Training</h1>
+        <p className="page-sub">Jede Wiederholung ist Bildschirmzeit.</p>
       </header>
 
       <div className="chips">
@@ -58,48 +142,43 @@ export function TrainView() {
         ))}
       </div>
 
-      {camera ? (
-        <CameraTrainer key={activityId} activity={activity} onRep={award} />
-      ) : (
-        <section className="card manual-card">
-          <button className="tap-rep" onClick={() => award(1)}>
-            <span className="tap-plus">+1</span>
-            <span className="tap-label">{activity.label.replace(/s$/, "")}</span>
-          </button>
-          <div className="row-gap">
-            <button className="btn" onClick={() => award(5)}>
-              +5 reps
-            </button>
-            <button className="btn ghost" onClick={undo} disabled={sessionReps === 0}>
-              Undo
-            </button>
-          </div>
-        </section>
-      )}
-
-      <div className="camera-toggle">
-        <button className="link-btn" onClick={() => setCamera((on) => !on)}>
-          {camera ? "Camera trouble? Count by hand instead" : "Use the camera instead"}
+      <section className="card">
+        <p className="note">{activity.frameHint}</p>
+        <button
+          className="btn primary"
+          onClick={() => {
+            setSessionReps(0);
+            setCamera(true);
+          }}
+        >
+          Kamera starten
         </button>
-      </div>
+        <p className="tiny">Eine Wiederholung = {rate} Min. Bildschirm bleibt an.</p>
+      </section>
 
-      <section className="card session-sum">
-        <div>
-          <span className="label">This session</span>
-          <div className="big-inline">
-            {sessionReps}
-            <span> {activity.plural}</span>
-          </div>
+      <section className="card">
+        <div className="row-between">
+          <span className="label">Diese Einheit</span>
+          <span className="label dim">+{earned} Min</span>
         </div>
-        <div className="earned-pill" key={flash?.id ?? "idle"}>
-          {flash ? flash.text : `+${sessionReps * rate} min`}
+        <div className="big-inline">
+          {sessionReps}
+          <span> {activity.plural}</span>
+        </div>
+        <div className="row-gap">
+          <button className="btn" onClick={() => award(1)}>
+            +1 zählen
+          </button>
+            <button className="btn ghost" onClick={undo} disabled={sessionReps === 0}>
+            Rückgängig
+          </button>
         </div>
       </section>
 
       <section className="card">
         <div className="row-between">
-          <span className="label">Today</span>
-          <span className="label dim">+{day.earned} min earned</span>
+          <span className="label">Heute</span>
+          <span className="label dim">+{day.earned} Min</span>
         </div>
         {ACTIVITIES.map((item) => (
           <div className="rep-row" key={item.id}>
@@ -109,11 +188,6 @@ export function TrainView() {
             <b>{day.reps[item.id]}</b>
           </div>
         ))}
-        {sessionReps > 0 && (
-          <button className="link-btn" onClick={() => setSessionReps(0)}>
-            Reset session counter
-          </button>
-        )}
       </section>
     </div>
   );

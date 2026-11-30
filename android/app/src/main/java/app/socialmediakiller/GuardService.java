@@ -14,9 +14,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Build;
@@ -29,7 +33,10 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -42,6 +49,7 @@ import com.getcapacitor.JSObject;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
@@ -60,8 +68,12 @@ public class GuardService extends Service {
     private static final String PREFS = "guard";
     /** Fast enough that the lock shows up right after opening the app. */
     private static final long TICK_MS = 2000L;
+    /** One tap on the lock screen buys this much, and it is owed tomorrow. */
+    private static final int BORROW_MINUTES = 15;
 
     private static boolean running = false;
+    /** Set when the wallpaper changed, so an open lock screen is rebuilt. */
+    private static volatile boolean overlayDirty = false;
 
     /* Snapshot of the last tick, so the app can show what the guard sees. */
     private static volatile String dbgForeground = null;
@@ -74,6 +86,7 @@ public class GuardService extends Service {
     private static volatile long dbgAt = 0;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Handler overlayHandler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private WindowManager windowManager;
     private View overlay;
@@ -105,17 +118,74 @@ public class GuardService extends Service {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    public static void saveConfig(Context context, String groupsJson, int bonus, int breakEvery) {
+    public static void saveConfig(Context context, String groupsJson, int bonus, int breakEvery, int maxDebt, int pushupRate) {
         SharedPreferences store = prefs(context);
         SharedPreferences.Editor editor = store.edit();
         if (!dayKey().equals(store.getString("day", ""))) {
             // A new day: today's borrows are gone, and so is the report back.
-            editor.putString("extra", "{}").putInt("reported", 0).putString("day", dayKey());
+            editor.putString("extra", "{}")
+                    .putInt("reported", 0)
+                    .putInt("borrowTotal", 0)
+                    .putString("day", dayKey());
         }
         editor.putString("groups", groupsJson == null ? "[]" : groupsJson)
                 .putInt("bonus", Math.max(0, bonus))
                 .putInt("breakEvery", Math.max(0, breakEvery))
+                .putInt("maxDebt", Math.max(0, maxDebt))
+                .putInt("pushupRate", Math.max(1, pushupRate))
                 .apply();
+    }
+
+    /** Called when the custom lock wallpaper is picked or removed. */
+    public static void markDirty() {
+        overlayDirty = true;
+    }
+
+    /**
+     * Buys minutes on every watched group, up to the debt limit. The minutes are
+     * reported back so the web ledger records them and they are owed tomorrow.
+     */
+    public static boolean borrow(Context context, int minutes) {
+        if (minutes <= 0) return false;
+        SharedPreferences store = prefs(context);
+        int maxDebt = Math.max(0, store.getInt("maxDebt", 90));
+        int borrowed = Math.max(0, store.getInt("borrowTotal", 0));
+        if (borrowed + minutes > maxDebt) return false;
+        try {
+            JSONArray groups = new JSONArray(store.getString("groups", "[]"));
+            JSONObject extra = new JSONObject(store.getString("extra", "{}"));
+            for (int index = 0; index < groups.length(); index++) {
+                JSONObject item = groups.optJSONObject(index);
+                if (item == null) continue;
+                String id = item.optString("id", "");
+                if (id.isEmpty()) continue;
+                extra.put(id, Math.max(0, extra.optInt(id, 0)) + minutes);
+            }
+            store.edit()
+                    .putString("extra", extra.toString())
+                    .putInt("borrowTotal", borrowed + minutes)
+                    .putInt("reported", store.getInt("reported", 0) + minutes)
+                    .apply();
+            overlayDirty = true;
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    /** Opens the app that was covered last, so training ends where scrolling stopped. */
+    public static boolean openLastBlocked(Context context) {
+        String packageName = prefs(context).getString("lastBlockedPkg", "");
+        if (packageName == null || packageName.isEmpty()) return false;
+        try {
+            Intent intent = context.getPackageManager().getLaunchIntentForPackage(packageName);
+            if (intent == null) return false;
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            return true;
+        } catch (Exception error) {
+            return false;
+        }
     }
 
     public static int takeBorrowed(Context context) {
@@ -164,6 +234,8 @@ public class GuardService extends Service {
         result.put("breakEvery", store.getInt("breakEvery", 0));
         result.put("overlay", dbgOverlay == null ? "" : dbgOverlay);
         result.put("updatedAt", dbgAt);
+        result.put("lastBlockedPkg", store.getString("lastBlockedPkg", ""));
+        result.put("lastBlockedLabel", store.getString("lastBlockedLabel", ""));
         try {
             result.put("groups", new JSArray(dbgGroups));
         } catch (Exception error) {
@@ -234,8 +306,8 @@ public class GuardService extends Service {
             NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (manager != null) {
                 NotificationChannel channel = new NotificationChannel(
-                        CHANNEL, "Screen time guard", NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription("Counts the time you spend in the blocked apps.");
+                        CHANNEL, "Bildschirmzeit-Wächter", NotificationManager.IMPORTANCE_LOW);
+                channel.setDescription("Zählt die Zeit in den gesperrten Apps.");
                 manager.createNotificationChannel(channel);
             }
         }
@@ -245,8 +317,8 @@ public class GuardService extends Service {
                 this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL)
-                .setContentTitle("Guard is on")
-                .setContentText("Counting your scroll time")
+                .setContentTitle("Wächter ist an")
+                .setContentText("Deine Scroll-Zeit läuft")
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setOngoing(true)
                 .setContentIntent(pending)
@@ -461,7 +533,7 @@ public class GuardService extends Service {
         dbgAllowed = allowed;
 
         if (used >= allowed) {
-            showBlockOverlay(group, used, allowed);
+            showBlockOverlay(group, used, allowed, foreground);
             dbgOverlay = overlayKind;
             return;
         }
@@ -531,92 +603,267 @@ public class GuardService extends Service {
             home.addCategory(Intent.CATEGORY_HOME);
             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(home);
-            Toast.makeText(this,
-                    "You are on the home screen. " + group.name + " stays locked until you train.",
-                    Toast.LENGTH_LONG).show();
+            String message = group == null
+                    ? "Du bist auf dem Startbildschirm. Die Apps bleiben gesperrt, bis du trainierst."
+                    : "Du bist auf dem Startbildschirm. " + group.name + " bleibt gesperrt, bis du trainierst.";
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         } catch (Exception error) {
-            Toast.makeText(this, "Could not open the home screen", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Startbildschirm ließ sich nicht öffnen", Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void showBlockOverlay(Group group, int used, int allowed) {
-        if ("block".equals(overlayKind) && group.id.equals(overlayGroupId)) return;
+    /** A secondary button: dark fill, thin outline, a little smaller than the main one. */
+    private Button outlineButton(String label, int textColor) {
+        Button view = new Button(this);
+        view.setText(label);
+        view.setTextColor(textColor);
+        view.setAllCaps(false);
+        view.setTextSize(15);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(Color.parseColor("#33111115"));
+        shape.setCornerRadius(dp(16));
+        shape.setStroke(dp(1), Color.parseColor("#3A3A44"));
+        view.setBackground(shape);
+        return view;
+    }
+
+    private Drawable lockWallpaper() {
+        try {
+            File file = new File(getFilesDir(), "lock.jpg");
+            if (!file.exists() || file.length() == 0) return null;
+            Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
+            if (bitmap == null) return null;
+            return new BitmapDrawable(getResources(), bitmap);
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private String labelOf(String packageName) {
+        if (packageName == null || packageName.isEmpty()) return "";
+        try {
+            PackageManager manager = getPackageManager();
+            return manager.getApplicationLabel(manager.getApplicationInfo(packageName, 0)).toString();
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
+    /**
+     * The lock screen: picture behind, dark gradient at the bottom, one large
+     * way out (training) and one small one (borrowing). Training opens the
+     * camera directly, so the way back to scrolling is a few seconds of work.
+     */
+    private void showBlockOverlay(Group group, int used, int allowed, String foreground) {
+        if ("block".equals(overlayKind) && group.id.equals(overlayGroupId) && !overlayDirty) return;
+        overlayDirty = false;
         removeOverlay();
         // The clip behind the lock would keep playing otherwise.
         pauseVideoOnce();
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
-        root.setBackgroundColor(Color.parseColor("#FC07070A"));
-        root.setPadding(dp(26), dp(26), dp(26), dp(26));
+        String blockedPkg = foreground == null ? "" : foreground;
+        String blockedLabel = labelOf(blockedPkg);
+        prefs.edit()
+                .putString("lastBlockedPkg", blockedPkg)
+                .putString("lastBlockedLabel", blockedLabel.isEmpty() ? group.name : blockedLabel)
+                .apply();
 
-        TextView kicker = text("SOCIAL MEDIA KILLER", 11, Color.parseColor("#C8FA4B"), true);
-        kicker.setLetterSpacing(0.2f);
-        root.addView(kicker);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#07070A"));
 
-        TextView title = text("Time's up", 42, Color.WHITE, true);
-        title.setPadding(0, dp(8), 0, dp(6));
-        root.addView(title);
+        Drawable wallpaper = lockWallpaper();
+        if (wallpaper != null) {
+            ImageView image = new ImageView(this);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setImageDrawable(wallpaper);
+            root.addView(image, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+        }
 
-        root.addView(text(group.name + " · " + used + " of " + allowed + " minutes used today", 16,
-                Color.parseColor("#DCDCE4"), false));
+        View scrim = new View(this);
+        GradientDrawable shade = new GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xFF07070A, 0xE607070A, 0x5507070A, 0x0007070A});
+        scrim.setBackground(shade);
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
 
-        TextView hint = text("Video paused. Pick one:", 14, Color.parseColor("#9A9AA4"), false);
-        hint.setPadding(0, dp(12), 0, dp(4));
-        root.addView(hint);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.BOTTOM);
+        content.setPadding(dp(24), dp(24), dp(24), dp(30));
 
-        Button train = button("Train now", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        TextView title = text("Zeit ist um", 44, Color.WHITE, true);
+        title.setGravity(Gravity.START);
+        title.setLetterSpacing(-0.03f);
+        content.addView(title);
+
+        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
+        int minutes = Math.max(5, group.minutes);
+        int reps = (int) Math.ceil(minutes / (double) rate);
+        TextView rule = text(reps + " Liegestütze = " + minutes + " Min", 17,
+                Color.parseColor("#DCDCE4"), false);
+        rule.setGravity(Gravity.START);
+        LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ruleParams.topMargin = dp(8);
+        content.addView(rule, ruleParams);
+
+        Button train = button("💪 Trainieren", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        train.setTextSize(18);
         train.setOnClickListener(v -> {
             removeOverlay();
-            // Leaves the blocked app and opens the training screen in our app.
+            // Opens the training tab, which starts the camera on the last exercise.
             requestTab(this, "train");
             openApp();
         });
-        root.addView(train, buttonParams());
+        LinearLayout.LayoutParams trainParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(62));
+        trainParams.topMargin = dp(26);
+        content.addView(train, trainParams);
 
-        Button borrow = button("Borrow 50 minutes", Color.parseColor("#1C1C22"), Color.parseColor("#F2F2F5"));
-        borrow.setOnClickListener(v -> {
-            addExtra(group.id, 50);
-            prefs.edit().putInt("reported", prefs.getInt("reported", 0) + 50).apply();
+        int maxDebt = Math.max(0, prefs.getInt("maxDebt", 90));
+        int borrowed = Math.max(0, prefs.getInt("borrowTotal", 0));
+        boolean canBorrow = borrowed + BORROW_MINUTES <= maxDebt;
+        Button borrowButton = outlineButton(
+                canBorrow ? "⏳ " + BORROW_MINUTES + " Min borgen" : "Schuldenlimit erreicht",
+                canBorrow ? Color.parseColor("#F2F2F5") : Color.parseColor("#6E6E78"));
+        borrowButton.setEnabled(canBorrow);
+        borrowButton.setAlpha(canBorrow ? 1f : 0.5f);
+        borrowButton.setOnClickListener(v -> {
+            if (!borrow(this, BORROW_MINUTES)) {
+                Toast.makeText(this, "Schuldenlimit erreicht", Toast.LENGTH_SHORT).show();
+                return;
+            }
             removeOverlay();
-            Toast.makeText(this, "50 minutes added to " + group.name, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, BORROW_MINUTES + " Min geliehen – fehlen morgen", Toast.LENGTH_SHORT).show();
         });
-        root.addView(borrow, buttonParams());
+        LinearLayout.LayoutParams borrowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
+        borrowParams.topMargin = dp(10);
+        content.addView(borrowButton, borrowParams);
 
-        Button exit = button("Exit", Color.parseColor("#14141A"), Color.parseColor("#C9C9D2"));
+        TextView exit = text("Zum Startbildschirm", 14, Color.parseColor("#9A9AA4"), false);
+        exit.setPadding(0, dp(20), 0, dp(6));
         exit.setOnClickListener(v -> {
             removeOverlay();
             exitToHome(group);
         });
-        root.addView(exit, buttonParams());
+        content.addView(exit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
 
         addOverlay(root, "block", group.id);
     }
 
+    /**
+     * The breathing pause: a ring grows for three seconds with a countdown,
+     * the player behind is paused, and only then do the two choices appear.
+     * Fifteen seconds of doing nothing and the scroll continues by itself.
+     */
     private void showBreathOverlay() {
         removeOverlay();
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
+        pauseVideoOnce();
+
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
-        root.setPadding(dp(28), dp(28), dp(28), dp(28));
 
-        root.addView(text("Breathe in", 30, Color.parseColor("#C8FA4B"), true));
-        root.addView(text("Three seconds. Then decide if you still want to scroll.", 15,
-                Color.parseColor("#8B8B95"), false));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
 
-        Button done = button("Done", Color.parseColor("#1C1C22"), Color.parseColor("#F2F2F5"));
-        done.setOnClickListener(v -> {
+        FrameLayout circleWrap = new FrameLayout(this);
+        View circle = new View(this);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.parseColor("#14C8FA4B"));
+        ring.setStroke(dp(2), Color.parseColor("#C8FA4B"));
+        circle.setBackground(ring);
+        circle.setScaleX(0.72f);
+        circle.setScaleY(0.72f);
+        FrameLayout.LayoutParams circleParams = new FrameLayout.LayoutParams(dp(150), dp(150), Gravity.CENTER);
+        circleWrap.addView(circle, circleParams);
+
+        TextView count = text("3", 40, Color.parseColor("#C8FA4B"), true);
+        circleWrap.addView(count, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER));
+        LinearLayout.LayoutParams wrapParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(200));
+        content.addView(circleWrap, wrapParams);
+
+        TextView title = text("Atme ein", 30, Color.WHITE, true);
+        title.setPadding(0, dp(8), 0, dp(8));
+        content.addView(title);
+
+        TextView sub = text("Drei Sekunden. Dann entscheidest du.", 15,
+                Color.parseColor("#9A9AA4"), false);
+        content.addView(sub);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        actions.setVisibility(View.INVISIBLE);
+
+        Button stop = button("Ich hör auf", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        stop.setTextSize(18);
+        stop.setOnClickListener(v -> {
+            removeOverlay();
+            exitToHome(null);
+        });
+        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
+        stopParams.topMargin = dp(30);
+        actions.addView(stop, stopParams);
+
+        TextView keep = text("Weiterschauen", 14, Color.parseColor("#B9B9C2"), false);
+        keep.setPadding(0, dp(20), 0, dp(6));
+        keep.setOnClickListener(v -> {
             removeOverlay();
             lastBreakAt = System.currentTimeMillis();
         });
-        root.addView(done, buttonParams());
+        actions.addView(keep, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        content.addView(actions, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
 
         addOverlay(root, "breath", null);
-        handler.postDelayed(() -> {
+
+        circle.animate()
+                .scaleX(1.55f)
+                .scaleY(1.55f)
+                .setDuration(3000)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
+
+        overlayHandler.postDelayed(() -> {
+            if ("breath".equals(overlayKind)) count.setText("2");
+        }, 1000);
+        overlayHandler.postDelayed(() -> {
+            if ("breath".equals(overlayKind)) count.setText("1");
+        }, 2000);
+        overlayHandler.postDelayed(() -> {
+            if (!"breath".equals(overlayKind)) return;
+            count.setVisibility(View.GONE);
+            title.setText("Und?");
+            sub.setText("Willst du wirklich weiterschauen?");
+            actions.setVisibility(View.VISIBLE);
+        }, 3000);
+        // Fifteen seconds without a tap: carry on.
+        overlayHandler.postDelayed(() -> {
             if ("breath".equals(overlayKind)) removeOverlay();
-        }, 9000);
+        }, 18000);
     }
 
     private void addOverlay(View view, String kind, String groupId) {
@@ -628,7 +875,8 @@ public class GuardService extends Service {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.CENTER;
         try {
@@ -644,6 +892,7 @@ public class GuardService extends Service {
     }
 
     private void removeOverlay() {
+        overlayHandler.removeCallbacksAndMessages(null);
         if (overlay == null) {
             overlayKind = null;
             overlayGroupId = null;

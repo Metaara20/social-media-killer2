@@ -12,10 +12,11 @@ export function fmtMinutes(minutes: number): string {
   const abs = Math.abs(rounded);
   const h = Math.floor(abs / 60);
   const m = abs % 60;
-  return `${sign}${h}h ${`${m}`.padStart(2, "0")}m`;
+  return `${sign}${h} h ${`${m}`.padStart(2, "0")} min`;
 }
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAYS = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
 
 export function weekdayShort(key: string): string {
   const [y, m, d] = key.split("-").map(Number);
@@ -26,8 +27,7 @@ export function weekdayShort(key: string): string {
 export function dateShort(key: string): string {
   const [y, m, d] = key.split("-").map(Number);
   const date = new Date(y, (m ?? 1) - 1, d ?? 1);
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${WEEKDAYS[date.getDay()]} ${d} ${months[(m ?? 1) - 1]}`;
+  return `${WEEKDAYS[date.getDay()]} ${d}. ${MONTHS[(m ?? 1) - 1]}`;
 }
 
 export function plural(n: number, word: string): string {

@@ -52,7 +52,7 @@ export function GuardApps() {
 
   const addGroup = () => {
     const id = `group-${Date.now().toString(36)}`;
-    saveGroups([...groups, { id, name: "New group", minutes: 20, packages: [] }]);
+    saveGroups([...groups, { id, name: "Neue Gruppe", minutes: 20, packages: [] }]);
     setEditing(id);
     setQuery("");
   };
@@ -71,19 +71,19 @@ export function GuardApps() {
   return (
     <section className="card">
       <div className="row-between">
-        <span className="label">Apps &amp; limits</span>
+        <span className="label">Apps &amp; Limits</span>
         <span className="label dim">
-          {groups.length} {groups.length === 1 ? "group" : "groups"}
+          {groups.length} {groups.length === 1 ? "Gruppe" : "Gruppen"}
         </span>
       </div>
       <p className="note">
-        Put the apps you lose time to into groups and give each group its own daily limit. The guard only ever covers
-        the apps you picked here.
+        Steck die Apps, in denen du Zeit verlierst, in Gruppen — jede Gruppe hat ihr eigenes Tageslimit. Der Wächter
+        deckt nur diese Apps ab.
       </p>
 
       {groups.length === 0 && (
         <p className="note">
-          No group yet. Add one and pick the apps it should watch — until then the guard has nothing to block.
+          Noch keine Gruppe. Leg eine an und wähle die Apps aus — bis dahin hat der Wächter nichts zu sperren.
         </p>
       )}
 
@@ -94,16 +94,16 @@ export function GuardApps() {
               className="group-name"
               value={group.name}
               maxLength={24}
-              aria-label="Group name"
+              aria-label="Name der Gruppe"
               onChange={(event) => patchGroup(group.id, { name: event.target.value })}
             />
             <button className="link-btn" onClick={() => removeGroup(group.id)}>
-              Remove
+              Entfernen
             </button>
           </div>
 
           <Range
-            label="Daily limit for this group"
+            label="Tageslimit dieser Gruppe"
             value={group.minutes}
             min={0}
             max={240}
@@ -114,14 +114,14 @@ export function GuardApps() {
 
           <div className="tag-row">
             {group.packages.length === 0 ? (
-              <span className="tiny">No apps in this group yet.</span>
+              <span className="tiny">Noch keine Apps in dieser Gruppe.</span>
             ) : (
               group.packages.map((pkg) => (
                 <button
                   key={pkg}
                   className="tag"
                   onClick={() => toggle(pkg, group.id)}
-                  aria-label={`Remove ${appLabel(pkg, apps)}`}
+                  aria-label={`${appLabel(pkg, apps)} entfernen`}
                 >
                   {appLabel(pkg, apps)} ×
                 </button>
@@ -130,7 +130,7 @@ export function GuardApps() {
           </div>
 
           <button className="btn ghost" onClick={() => setEditing(editing === group.id ? null : group.id)}>
-            {editing === group.id ? "Done" : "Pick apps"}
+            {editing === group.id ? "Fertig" : "Apps wählen"}
           </button>
 
           {editing === group.id && (
@@ -138,11 +138,11 @@ export function GuardApps() {
               <input
                 className="app-search"
                 value={query}
-                placeholder="Search apps"
+                placeholder="Apps suchen"
                 onChange={(event) => setQuery(event.target.value)}
               />
               <div className="app-list">
-                {visible.length === 0 && <p className="app-empty">No app matches that.</p>}
+                {visible.length === 0 && <p className="app-empty">Keine App passt dazu.</p>}
                 {visible.map((app) => {
                   const owner = groupOf.get(app.pkg);
                   const checked = owner === group.id;
@@ -152,7 +152,7 @@ export function GuardApps() {
                         {app.label}
                         {owner && !checked && (
                           <span className="app-owner">
-                            in {groups.find((item) => item.id === owner)?.name ?? "another group"}
+                            in {groups.find((item) => item.id === owner)?.name ?? "anderer Gruppe"}
                           </span>
                         )}
                       </span>
@@ -167,13 +167,13 @@ export function GuardApps() {
       ))}
 
       <button className="btn" onClick={addGroup}>
-        Add a group
+        Gruppe hinzufügen
       </button>
 
       <p className="tiny">
         {isNativeApp()
-          ? "This list is what is installed on your phone. Minutes earned by training are added to every group."
-          : "In the browser you pick from a known list. The installed Android app lists the apps that are really on your phone."}
+          ? "Das ist die Liste der Apps auf deinem Handy. Verdiente Minuten kommen zu jeder Gruppe dazu."
+          : "Im Browser wählst du aus einer bekannten Liste. Die installierte Android-App zeigt die Apps, die wirklich auf deinem Handy sind."}
       </p>
     </section>
   );

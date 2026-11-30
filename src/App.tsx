@@ -21,14 +21,15 @@ interface InstallPromptEvent extends Event {
 }
 
 const TABS: { id: Tab; label: string; path: string }[] = [
-  { id: "home", label: "Time", path: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
-  { id: "train", label: "Train", path: "M4 14h2V10H4v4Zm14 0h2V10h-2v4ZM6 12h12M2 12h2m16 0h2" },
-  { id: "stats", label: "Stats", path: "M5 19V10m7 9V5m7 14v-6" },
-  { id: "settings", label: "You", path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM4 16v-2m16-4v-2M6.5 8.5 5 7m13 10-1.5-1.5" },
+  { id: "home", label: "Zeit", path: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
+  { id: "train", label: "Training", path: "M4 14h2V10H4v4Zm14 0h2V10h-2v4ZM6 12h12M2 12h2m16 0h2" },
+  { id: "stats", label: "Statistik", path: "M5 19V10m7 9V5m7 14v-6" },
+  { id: "settings", label: "Du", path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM4 16v-2m16-4v-2M6.5 8.5 5 7m13 10-1.5-1.5" },
 ];
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("home");
+  const [cameraRequest, setCameraRequest] = useState(0);
   const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
   const state = useApp();
   const balance = balanceOf(state);
@@ -48,13 +49,15 @@ export default function App() {
     };
   }, []);
 
-  // "Train now" on the lock screen opens this app with a request for the train tab.
+  // "Trainieren" on the lock screen opens the camera right away.
   useEffect(() => {
     if (!isNativeApp()) return;
     let cancelled = false;
     const check = async () => {
       const request = await takeOpenTab();
-      if (!cancelled && request === "train") setTab("train");
+      if (cancelled || request !== "train") return;
+      setTab("train");
+      setCameraRequest((count) => count + 1);
     };
     void check();
     const id = setInterval(() => void check(), 2000);
@@ -82,7 +85,13 @@ export default function App() {
 
       // The guard measures the watched apps itself; we only tell it the limits
       // and how many minutes training added today.
-      await configureGuard(state.settings.groups, earned, state.settings.breakEvery);
+      await configureGuard(
+        state.settings.groups,
+        earned,
+        state.settings.breakEvery,
+        state.settings.maxDebt,
+        state.settings.perRep.pushup,
+      );
 
       const status = await guardStatus();
       if (!cancelled && status.usageAccess && status.overlay) await startGuard();
@@ -90,7 +99,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [state.settings.groups, state.settings.breakEvery, earned]);
+  }, [
+    state.settings.groups,
+    state.settings.breakEvery,
+    state.settings.maxDebt,
+    state.settings.perRep.pushup,
+    earned,
+  ]);
 
   return (
     <div className="app">
@@ -105,19 +120,28 @@ export default function App() {
         </div>
         <div className="top-status">
           <span className={`pill ${balance <= 0 ? "danger" : ""}`}>
-            {balance > 0 ? `${balance} min left` : "locked"}
+            {balance > 0 ? `${balance} Min` : "gesperrt"}
           </span>
           {installEvent && (
             <button className="install-btn" onClick={install}>
-              Get app
+              App holen
             </button>
           )}
         </div>
       </header>
 
       <main className="main">
-        {tab === "home" && <HomeView onTrain={() => setTab("train")} />}
-        {tab === "train" && <TrainView />}
+        {tab === "home" && (
+          <HomeView
+            onTrain={() => {
+              setTab("train");
+              setCameraRequest((count) => count + 1);
+            }}
+          />
+        )}
+        {tab === "train" && (
+          <TrainView autoStart={cameraRequest} onDone={() => setTab("home")} />
+        )}
         {tab === "stats" && <StatsView />}
         {tab === "settings" && <SettingsView onInstall={installEvent ? install : undefined} />}
       </main>

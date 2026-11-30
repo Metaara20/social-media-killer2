@@ -32,19 +32,32 @@ export interface GuardDebug {
   overlay: string;
   updatedAt: number;
   groups: GuardGroupInfo[];
+  lastBlockedPkg: string;
+  lastBlockedLabel: string;
 }
 
 interface GuardApi {
   status(): Promise<GuardStatus>;
   openUsageSettings(): Promise<void>;
   openOverlaySettings(): Promise<void>;
-  configure(options: { groups: string; bonus: number; breakEvery: number }): Promise<void>;
+  configure(options: {
+    groups: string;
+    bonus: number;
+    breakEvery: number;
+    maxDebt: number;
+    pushupRate: number;
+  }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
   takeBorrowed(): Promise<{ minutes: number }>;
+  borrow(options: { minutes: number }): Promise<{ ok: boolean }>;
   apps(): Promise<{ apps: { package: string; label: string }[] }>;
   debug(): Promise<GuardDebug>;
   takeOpenTab(): Promise<{ tab: string }>;
+  openLastBlocked(): Promise<void>;
+  lockImage(): Promise<{ custom: boolean }>;
+  pickLockImage(): Promise<{ custom: boolean }>;
+  clearLockImage(): Promise<void>;
 }
 
 const Guard = registerPlugin<GuardApi>("Guard");
@@ -97,7 +110,13 @@ export async function listGuardApps(): Promise<GuardApp[]> {
  * The guard measures real foreground time itself and only covers apps that
  * belong to a group.
  */
-export async function configureGuard(groups: AppGroup[], bonusMinutes: number, breakEvery: number): Promise<void> {
+export async function configureGuard(
+  groups: AppGroup[],
+  bonusMinutes: number,
+  breakEvery: number,
+  maxDebt: number,
+  pushupRate: number,
+): Promise<void> {
   if (!isNativeApp()) return;
   const payload = groups.map((group) => ({
     id: group.id,
@@ -109,6 +128,8 @@ export async function configureGuard(groups: AppGroup[], bonusMinutes: number, b
     groups: JSON.stringify(payload),
     bonus: Math.max(0, Math.round(bonusMinutes)),
     breakEvery: Math.max(0, Math.round(breakEvery)),
+    maxDebt: Math.max(0, Math.round(maxDebt)),
+    pushupRate: Math.max(1, Math.round(pushupRate)),
   }).catch(() => undefined);
 }
 
@@ -130,6 +151,17 @@ export async function takeBorrowedMinutes(): Promise<number> {
     return Math.max(0, Math.round(result.minutes ?? 0));
   } catch {
     return 0;
+  }
+}
+
+/** Borrow 15 minutes straight from the home screen of the Android app. */
+export async function borrowMinutes(minutes = 15): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const result = await Guard.borrow({ minutes });
+    return Boolean(result?.ok);
+  } catch {
+    return false;
   }
 }
 
@@ -165,6 +197,8 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       overlay: `${raw.overlay ?? ""}`,
       updatedAt: num(raw.updatedAt),
       groups,
+      lastBlockedPkg: `${raw.lastBlockedPkg ?? ""}`,
+      lastBlockedLabel: `${raw.lastBlockedLabel ?? ""}`,
     };
   } catch {
     return null;
@@ -180,4 +214,34 @@ export async function takeOpenTab(): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/** Opens the app that was covered last, so training ends where the scroll stopped. */
+export async function openLastBlockedApp(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.openLastBlocked().catch(() => undefined);
+}
+
+export async function hasCustomLockImage(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    return Boolean((await Guard.lockImage())?.custom);
+  } catch {
+    return false;
+  }
+}
+
+/** Opens the gallery; the native side scales the picture down and stores it. */
+export async function pickLockImage(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    return Boolean((await Guard.pickLockImage())?.custom);
+  } catch {
+    return false;
+  }
+}
+
+export async function clearLockImage(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.clearLockImage().catch(() => undefined);
 }

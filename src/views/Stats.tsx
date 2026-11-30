@@ -30,15 +30,15 @@ export function StatsView() {
   return (
     <div className="view">
       <header className="page-head">
-        <h1 className="page-title">Stats</h1>
-        <p className="page-sub">Seven days of scroll against seven days of work.</p>
+        <h1 className="page-title">Statistik</h1>
+        <p className="page-sub">Sieben Tage Scroll gegen sieben Tage Arbeit.</p>
       </header>
 
       <section className="card">
         <div className="row-between">
-          <span className="label">Last 7 days</span>
+          <span className="label">Letzte 7 Tage</span>
           <span className="legend">
-            <i className="dot earned" /> earned <i className="dot used" /> used
+            <i className="dot earned" /> verdient <i className="dot used" /> verbraucht
           </span>
         </div>
         <div className="chart">
@@ -48,12 +48,12 @@ export function StatsView() {
                 <div
                   className="chart-bar earned"
                   style={{ height: `${(row.day.earned / max) * 100}%` }}
-                  title={`${row.day.earned} min earned`}
+                  title={`${row.day.earned} Min verdient`}
                 />
                 <div
                   className="chart-bar used"
                   style={{ height: `${(row.day.used / max) * 100}%` }}
-                  title={`${row.day.used} min used`}
+                  title={`${row.day.used} Min verbraucht`}
                 />
               </div>
               <span className={`chart-day ${row.key === keys[keys.length - 1] ? "today" : ""}`}>
@@ -67,22 +67,22 @@ export function StatsView() {
       <div className="stat-tiles">
         <div className="tile">
           <b>{lastWeekReps}</b>
-          <span>reps this week</span>
+          <span>Wiederholungen diese Woche</span>
         </div>
         <div className="tile">
           <b>{totalEarned}</b>
-          <span>min earned all time</span>
+          <span>Min insgesamt verdient</span>
         </div>
         <div className="tile">
           <b>{trained}</b>
-          <span>days trained</span>
+          <span>Tage trainiert</span>
         </div>
       </div>
 
       <section className="card">
         <div className="row-between">
-          <span className="label">All time</span>
-          <span className="label dim">{totalReps} reps</span>
+          <span className="label">Insgesamt</span>
+          <span className="label dim">{totalReps} Wiederholungen</span>
         </div>
         {ACTIVITIES.map((activity) => {
           const reps = allDays.reduce((sum, day) => sum + day.reps[activity.id], 0);

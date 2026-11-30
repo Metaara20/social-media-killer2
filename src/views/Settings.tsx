@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { eraseEverything, resetToday, updateSettings, useApp } from "../lib/store";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
 import {
+  clearLockImage,
   guardStatus,
+  hasCustomLockImage,
   isNativeApp,
   openOverlaySettings,
   openUsageSettings,
+  pickLockImage,
   startGuard,
   stopGuard,
   type GuardStatus,
@@ -18,6 +21,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const state = useApp();
   const [confirmErase, setConfirmErase] = useState(false);
   const [guard, setGuard] = useState<GuardStatus | null>(null);
+  const [customImage, setCustomImage] = useState(false);
   const { settings } = state;
 
   useEffect(() => {
@@ -25,6 +29,9 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     const refresh = () => {
       void guardStatus().then((next) => {
         if (alive) setGuard(next);
+      });
+      void hasCustomLockImage().then((custom) => {
+        if (alive) setCustomImage(custom);
       });
     };
     refresh();
@@ -38,116 +45,146 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   return (
     <div className="view">
       <header className="page-head">
-        <h1 className="page-title">You</h1>
-        <p className="page-sub">Set the deal, then live with it.</p>
+        <h1 className="page-title">Du</h1>
+        <p className="page-sub">Einmal den Deal festlegen, dann leben.</p>
       </header>
 
       <section className="card">
-        <span className="label">Daily allowance</span>
+        <span className="label">Tagesbudget</span>
         <Range
-          label="Free screen time every day"
+          label="Freie Bildschirmzeit pro Tag"
           value={settings.budget}
           min={10}
           max={240}
           step={5}
-          suffix="min"
+          suffix="Min"
           onChange={(budget) => updateSettings({ budget })}
         />
-        <p className="tiny">Changes apply to today as well.</p>
+        <p className="tiny">Gilt auch für heute.</p>
       </section>
 
       <section className="card">
-        <span className="label">Exchange rate</span>
+        <span className="label">Wechselkurs</span>
         {ACTIVITIES.map((activity) => (
           <Range
             key={activity.id}
-            label={`Minutes per ${activity.label.toLowerCase().replace(/s$/, "")}`}
+            label={`Minuten pro Wiederholung ${activity.label}`}
             value={settings.perRep[activity.id]}
             min={1}
             max={15}
             step={1}
-            suffix="min"
+            suffix="Min"
             onChange={(value) =>
               updateSettings({ perRep: { [activity.id]: value } as Partial<Record<ActivityId, number>> })
             }
           />
         ))}
-        <p className="tiny">Higher rates mean less scrolling for the same work. Change them any time, then leave them alone.</p>
+        <p className="tiny">Höhere Kurse heißen weniger Scrollen für die gleiche Arbeit.</p>
       </section>
 
       <section className="card">
-        <span className="label">Borrowing</span>
+        <span className="label">Borgen</span>
         <Range
-          label="Maximum debt you may build up"
+          label="Maximale Schulden"
           value={settings.maxDebt}
           min={0}
           max={240}
           step={15}
-          suffix="min"
+          suffix="Min"
           onChange={(maxDebt) => updateSettings({ maxDebt })}
         />
-        <p className="tiny">Set it to 0 if you never want the &quot;do it later&quot; button to work.</p>
+        <p className="tiny">Bei 0 funktioniert „15 Min borgen“ nie. Geborgte Minuten fehlen am nächsten Tag.</p>
       </section>
 
-      <section className="card">
-        <span className="label">Install</span>
-        {onInstall ? (
-          <>
-            <p className="note">Put it on your home screen so it opens full-screen like a real app.</p>
-            <button className="btn primary" onClick={onInstall}>
-              Add to home screen
+      {isNativeApp() && (
+        <section className="card">
+          <div className="row-between">
+            <span className="label">Sperrbild</span>
+            <span className="label dim">{customImage ? "eigenes Bild" : "Standard"}</span>
+          </div>
+          <p className="note">Bild hinter „Zeit ist um“. Wird auf 1600 px verkleinert und nur auf dem Gerät gespeichert.</p>
+          <div className="row-gap">
+            <button
+              className="btn"
+              onClick={() =>
+                void pickLockImage().then((custom) => {
+                  if (custom) setCustomImage(true);
+                })
+              }
+            >
+              Sperrbild wählen
             </button>
-          </>
-        ) : (
-          <p className="note">
-            On iPhone: open this page in Safari, tap Share, then <b>Add to Home Screen</b>. On Android: open the
-            browser menu and tap <b>Install app</b>. It then launches full-screen with the camera.
-          </p>
-        )}
-      </section>
+            <button
+              className="btn ghost"
+              disabled={!customImage}
+              onClick={() =>
+                void clearLockImage().then(() => setCustomImage(false))
+              }
+            >
+              Standard
+            </button>
+          </div>
+        </section>
+      )}
 
       <section className="card">
-        <span className="label">Android guard</span>
+        <span className="label">Pausen</span>
+        <Range
+          label="Atem-Pause während einer Session"
+          value={settings.breakEvery}
+          min={0}
+          max={60}
+          step={5}
+          suffix={settings.breakEvery === 0 ? "aus" : "Min"}
+          onChange={(breakEvery) => updateSettings({ breakEvery })}
+        />
+        <p className="tiny">Ab und zu legt sich eine kurze Atem-Pause über den Bildschirm. 0 schaltet sie aus.</p>
+      </section>
+
+      <GuardApps />
+
+      <section className="card">
+        <span className="label">Android-Wächter</span>
         {!isNativeApp() ? (
           <p className="note">
-            Blocking TikTok, Instagram and YouTube only works in the installed Android app. No website can cover
-            another app — install the APK from the <b>Build Android APK</b> run on GitHub, then set it up here.
+            TikTok, Instagram und YouTube blockieren geht nur in der installierten Android-App. Keine Website kann
+            eine andere App überdecken — installiere die APK aus dem <b>Build Android APK</b>-Lauf auf GitHub und
+            richte sie hier ein.
           </p>
         ) : (
           <>
             <div className="rep-row">
-              <span>Usage access (screen time)</span>
-              <b>{guard?.usageAccess ? "allowed" : "missing"}</b>
+              <span>Nutzungszugriff</span>
+              <b>{guard?.usageAccess ? "erlaubt" : "fehlt"}</b>
             </div>
             <div className="rep-row">
-              <span>Draw over other apps</span>
-              <b>{guard?.overlay ? "allowed" : "missing"}</b>
+              <span>Über anderen Apps zeichnen</span>
+              <b>{guard?.overlay ? "erlaubt" : "fehlt"}</b>
             </div>
             <div className="rep-row">
-              <span>Guard running</span>
-              <b>{guard?.running ? "yes" : "no"}</b>
+              <span>Wächter läuft</span>
+              <b>{guard?.running ? "ja" : "nein"}</b>
             </div>
             <div className="row-gap">
               <button className="btn" onClick={() => void openUsageSettings()}>
-                Usage access
+                Nutzungszugriff
               </button>
               <button className="btn" onClick={() => void openOverlaySettings()}>
-                Draw over apps
+                Über Apps zeichnen
               </button>
             </div>
             {guard?.running ? (
               <button className="btn ghost" onClick={() => void stopGuard().then(() => setGuard(null))}>
-                Stop guard
+                Wächter stoppen
               </button>
             ) : (
               <button className="btn primary" onClick={() => void startGuard()}>
-                Start guard
+                Wächter starten
               </button>
             )}
             <p className="tiny">
-              The guard covers only the apps in your groups below, counts their time, blocks them when the group&apos;s
-              limit is used up, and pauses the screen every {settings.breakEvery || "—"} minutes while you are in one
-              of them. Both permissions above are required.
+              Der Wächter zählt nur die Apps in deinen Gruppen, sperrt sie, wenn das Limit weg ist, und legt alle{" "}
+              {settings.breakEvery || "—"} Minuten eine Atem-Pause ein. Beide Berechtigungen sind nötig.
             </p>
           </>
         )}
@@ -155,30 +192,29 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
 
       {isNativeApp() && <GuardDebugCard />}
 
-      <GuardApps />
-
       <section className="card">
-        <span className="label">Pauses</span>
-        <Range
-          label="Breathe reminder during a session"
-          value={settings.breakEvery}
-          min={0}
-          max={60}
-          step={5}
-          suffix={settings.breakEvery === 0 ? "off" : "min"}
-          onChange={(breakEvery) => updateSettings({ breakEvery })}
-        />
-        <p className="tiny">
-          Every so often a breathing pause covers the screen for a few seconds. Set it to 0 to switch it off.
-        </p>
+        <span className="label">Installation</span>
+        {onInstall ? (
+          <>
+            <p className="note">Auf den Startbildschirm legen, dann startet die App im Vollbild mit Kamera.</p>
+            <button className="btn primary" onClick={onInstall}>
+              Zum Startbildschirm hinzufügen
+            </button>
+          </>
+        ) : (
+          <p className="note">
+            iPhone: in Safari öffnen, Teilen, dann <b>Zum Home-Bildschirm</b>. Android: Browsermenü, dann{" "}
+            <b>App installieren</b>.
+          </p>
+        )}
       </section>
 
       <section className="card">
-        <span className="label">Data</span>
-        <p className="note">Everything is stored on this device only. Nothing is uploaded, ever.</p>
+        <span className="label">Daten</span>
+        <p className="note">Alles liegt nur auf diesem Gerät. Nichts wird hochgeladen.</p>
         <div className="row-gap">
           <button className="btn" onClick={resetToday}>
-            Reset today
+            Heute zurücksetzen
           </button>
           {confirmErase ? (
             <button
@@ -188,23 +224,14 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 setConfirmErase(false);
               }}
             >
-              Really erase?
+              Wirklich löschen?
             </button>
           ) : (
             <button className="btn ghost" onClick={() => setConfirmErase(true)}>
-              Erase all
+              Alles löschen
             </button>
           )}
         </div>
-      </section>
-
-      <section className="card quiet">
-        <span className="label">Be honest about one thing</span>
-        <p className="note">
-          A website cannot block TikTok or Instagram for you, and neither can this app once you leave it. It counts
-          your reps, keeps the ledger, and runs the timer — you close the app when the timer ends. That is why it
-          works better than a blocker: you are the one enforcing it.
-        </p>
       </section>
     </div>
   );
