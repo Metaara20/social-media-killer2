@@ -38,6 +38,12 @@ export interface GuardDebug {
   limit: number;
   carry: number;
   borrowed: number;
+  /** Debt from yesterday, before today's training. */
+  debtStart: number;
+  /** Debt still owed after today's earned minutes. */
+  debtLeft: number;
+  /** Minutes of yesterday's debt already paid today. */
+  debtPaid: number;
   debt: number;
   totalAllowed: number;
   totalLeft: number;
@@ -298,6 +304,9 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       limit: num(raw.limit),
       carry: num(raw.carry),
       borrowed: num(raw.borrowed),
+      debtStart: num(raw.debtStart ?? raw.debt),
+      debtLeft: num(raw.debtLeft ?? raw.debt),
+      debtPaid: num(raw.debtPaid ?? 0),
       debt: num(raw.debt),
       totalAllowed: num(raw.totalAllowed),
       totalLeft: num(raw.totalLeft),

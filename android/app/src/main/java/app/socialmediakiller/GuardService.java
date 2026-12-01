@@ -111,6 +111,8 @@ public class GuardService extends Service {
     private boolean hintOneShown = false;
     private Camera mirrorCamera;
     private String statsJson = "";
+    /** The last shade line, so the notification is only rebuilt when it changes. */
+    private String notificationKey = "";
 
     /** One set of apps with one daily limit. */
     private static final class Group {
@@ -380,10 +382,15 @@ public class GuardService extends Service {
         } catch (Exception ignored) {
             // an empty read-out is better than none
         }
+        int debtStart = Math.max(0, store.getInt("debtCarry", 0));
+        int owed = debtLeft(store);
         result.put("limit", limit);
         result.put("carry", store.getInt("carry", 0));
         result.put("borrowed", store.getInt("borrowTotal", 0));
-        result.put("debt", store.getInt("debtCarry", 0));
+        result.put("debtStart", debtStart);
+        result.put("debtLeft", owed);
+        result.put("debtPaid", Math.max(0, debtStart - owed));
+        result.put("debt", debtStart);
         result.put("totalAllowed", allowed);
         result.put("totalLeft", Math.max(0, allowed - used));
         result.put("opens", opensToday(store, foreground));
@@ -483,22 +490,75 @@ public class GuardService extends Service {
             }
         }
 
-        Intent open = new Intent(this, MainActivity.class);
-        PendingIntent pending = PendingIntent.getActivity(
-                this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-
-        Notification notification = new NotificationCompat.Builder(this, CHANNEL)
-                .setContentTitle("Wächter ist an")
-                .setContentText("Deine Scroll-Zeit läuft")
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setOngoing(true)
-                .setContentIntent(pending)
-                .build();
+        Notification notification = buildNotification(accountLeft());
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
             startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    /** What is free right now, from the same rows the ticks use. */
+    private int accountLeft() {
+        List<BudgetRow> rows = budgetRows(groups(), usageToday());
+        int left = 0;
+        for (BudgetRow row : rows) left += Math.max(0, row.allowed - row.used);
+        return left;
+    }
+
+    /**
+     * The quiet, always-current account in the notification shade. Tapping it
+     * opens the app, "Trainieren" asks for the camera tab.
+     */
+    private Notification buildNotification(int left) {
+        Intent open = new Intent(this, MainActivity.class);
+        PendingIntent pending = PendingIntent.getActivity(
+                this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        Intent trainIntent = new Intent(this, MainActivity.class);
+        trainIntent.putExtra("train", true);
+        trainIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent train = PendingIntent.getActivity(
+                this, 1, trainIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+
+        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
+        int owed = debtLeft();
+        String title;
+        String line;
+        if (owed > 0) {
+            title = owed + " Min Schulden – " + repsLabel(repsFor(owed, rate));
+            line = "Trainieren zahlt zuerst die Schulden ab.";
+        } else if (left > 0) {
+            title = "Noch " + left + " Min übrig";
+            line = "Antippen zeigt dein Konto.";
+        } else {
+            title = "Zeit ist um";
+            line = "Trainieren gibt dir wieder Zeit.";
+        }
+
+        return new NotificationCompat.Builder(this, CHANNEL)
+                .setContentTitle(title)
+                .setContentText(line)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setContentIntent(pending)
+                .addAction(0, "Trainieren", train)
+                .build();
+    }
+
+    /** Refresh the shade line whenever the account changed. */
+    private void updateNotification(int left) {
+        String key = debtLeft() + ":" + left;
+        if (key.equals(notificationKey)) return;
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification(left));
+            notificationKey = key;
+        } catch (Exception ignored) {
+            // a missed update is better than a crash
         }
     }
 
@@ -1002,6 +1062,7 @@ public class GuardService extends Service {
         int leftSum = 0;
         for (BudgetRow row : rows) leftSum += Math.max(0, row.allowed - row.used);
         if (leftSum != prefs.getInt("dayLeft", -1)) prefs.edit().putInt("dayLeft", leftSum).apply();
+        updateNotification(leftSum);
 
         if (group == null) {
             // Not one of the watched apps: never cover anything here.
@@ -1105,6 +1166,29 @@ public class GuardService extends Service {
         if (stats == null || packageName == null) return 0;
         UsageStats entry = stats.get(packageName);
         return entry == null ? 0 : (int) (entry.getTotalTimeInForeground() / 60000L);
+    }
+
+    /**
+     * Yesterday's debt that today's earned minutes, the carry and today's
+     * borrows have not paid yet. Mirrors `remainingDebt` in accountView.ts.
+     */
+    private int debtLeft() {
+        return debtLeft(prefs);
+    }
+
+    private static int debtLeft(SharedPreferences store) {
+        int pool = store.getInt("bonus", 0) + store.getInt("carry", 0)
+                + store.getInt("borrowTotal", 0) - Math.max(0, store.getInt("debtCarry", 0));
+        return Math.max(0, -pool);
+    }
+
+    /** Repetitions needed for a number of minutes, never below zero. */
+    private static int repsFor(int minutes, int rate) {
+        return (int) Math.ceil(Math.max(0, minutes) / (double) Math.max(1, rate));
+    }
+
+    private static String repsLabel(int reps) {
+        return reps == 1 ? "1 Liegestütz" : reps + " Liegestütze";
     }
 
     /* ------------------------------------------------------------- overlays */
@@ -1257,26 +1341,30 @@ public class GuardService extends Service {
         content.setPadding(dp(24), dp(24), dp(24), dp(30));
 
         boolean windowLock = reason != null;
-        String titleText = !windowLock
-                ? "Zeit ist um"
-                : ("school".equals(reason) ? "Schulzeit" : "Ruhezeit");
-        TextView title = text(titleText, 44, Color.WHITE, true);
+        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
+        int owed = debtLeft();
+        String titleText;
+        String ruleText;
+        if (windowLock) {
+            titleText = "school".equals(reason) ? "Schulzeit" : "Ruhezeit";
+            ruleText = "school".equals(reason)
+                    ? "In der Schulzeit ist " + group.name + " komplett gesperrt."
+                    : "Von " + prefs.getInt("quietStart", 22) + " bis "
+                            + prefs.getInt("quietEnd", 7) + " Uhr ist Pause.";
+        } else if (owed > 0) {
+            // The test case: 90 owed and 50 earned still owes 40. Say it.
+            titleText = "Du schuldest noch " + owed + " Min";
+            ruleText = repsLabel(repsFor(owed, rate)) + " bis du wieder frei bist";
+        } else {
+            titleText = "Zeit ist um";
+            int missing = Math.max(1, used - allowed + 1);
+            int reps = repsFor(missing, rate);
+            ruleText = repsLabel(reps) + " = " + (reps * rate) + " Min";
+        }
+        TextView title = text(titleText, titleText.length() > 18 ? 36 : 44, Color.WHITE, true);
         title.setGravity(Gravity.START);
         title.setLetterSpacing(-0.03f);
         content.addView(title);
-
-        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
-        int minutes = Math.max(5, group.minutes);
-        int reps = (int) Math.ceil(minutes / (double) rate);
-        String ruleText;
-        if (!windowLock) {
-            ruleText = reps + " Liegestütze = " + (reps * rate) + " Min";
-        } else if ("school".equals(reason)) {
-            ruleText = "In der Schulzeit ist " + group.name + " komplett gesperrt.";
-        } else {
-            ruleText = "Von " + prefs.getInt("quietStart", 22) + " bis "
-                    + prefs.getInt("quietEnd", 7) + " Uhr ist Pause.";
-        }
         TextView rule = text(ruleText, 17,
                 Color.parseColor("#DCDCE4"), false);
         rule.setGravity(Gravity.START);
@@ -1530,7 +1618,12 @@ public class GuardService extends Service {
         footer.setPadding(dp(24), 0, dp(24), dp(30));
 
         int opens = foreground == null ? 0 : opensToday(prefs, foreground);
-        TextView meta = text("Noch " + left + " Min übrig · heute " + opens + "x geöffnet", 13,
+        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
+        int owed = debtLeft();
+        String accountLine = owed > 0
+                ? "Schulden: " + owed + " Min · " + repsLabel(repsFor(owed, rate))
+                : "Noch " + left + " Min übrig";
+        TextView meta = text(accountLine + " · heute " + opens + "x geöffnet", 13,
                 Color.parseColor("#9A9AA4"), false);
         footer.addView(meta, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));

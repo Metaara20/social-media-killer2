@@ -1,8 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CameraTrainer } from "../components/CameraTrainer";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
-import { addReps, todayOf, updateSettings, useApp } from "../lib/store";
-import { guardDebug, isNativeApp, openLastBlockedApp, refreshGuard } from "../lib/guard";
+import { addReps, getState, todayOf, updateSettings, useApp } from "../lib/store";
+import {
+  configureGuard,
+  guardDebug,
+  isNativeApp,
+  openLastBlockedApp,
+  refreshGuard,
+  startGuard,
+} from "../lib/guard";
+import { repsFor, splitLines, splitTraining } from "../lib/accountView";
 
 const ACTIVITY_KEY = "smk.lastActivity";
 
@@ -14,6 +22,16 @@ function readActivity(): ActivityId {
     // private mode: start with push-ups
   }
   return "pushup";
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface GuardAccount {
+  debt: number;
+  debtStart: number;
+  left: number;
+  bonus: number;
+  running: boolean;
 }
 
 /**
@@ -28,39 +46,71 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
   const [ended, setEnded] = useState(false);
   const [sessionReps, setSessionReps] = useState(0);
   const [lastBlocked, setLastBlocked] = useState("");
-  const [liveLeft, setLiveLeft] = useState<number | null>(null);
+  const [account, setAccount] = useState<GuardAccount | null>(null);
+  const [debtAtStart, setDebtAtStart] = useState(0);
+  const [guardError, setGuardError] = useState(false);
+  const expected = useRef(0);
 
   const activity = ACTIVITIES.find((item) => item.id === activityId) ?? ACTIVITIES[0];
   const rate = state.settings.perRep[activityId];
   const day = todayOf(state);
   const earned = sessionReps * rate;
+  const split = splitTraining(sessionReps, rate, debtAtStart);
+  const free = split.debtLeft === 0 && (account?.left ?? 0) > 0;
+  const repsToFree = account ? repsFor(account.debt, rate) : split.repsLeft;
 
-  // "Trainieren" on the lock screen lands straight in the camera.
-  useEffect(() => {
-    if (autoStart > 0) {
-      setEnded(false);
-      setSessionReps(0);
-      setCamera(true);
-    }
-  }, [autoStart]);
+  const readAccount = (data: Awaited<ReturnType<typeof guardDebug>>) => {
+    if (!data) return null;
+    const next: GuardAccount = {
+      debt: data.debtLeft,
+      debtStart: data.debtStart,
+      left: data.totalLeft,
+      bonus: data.bonus,
+      running: data.running,
+    };
+    setAccount(next);
+    if (data.lastBlockedLabel) setLastBlocked(data.lastBlockedLabel);
+    return next;
+  };
 
   useEffect(() => {
     if (!isNativeApp()) return;
     let alive = true;
     void guardDebug().then((data) => {
-      if (!alive || !data) return;
-      if (data.lastBlockedLabel) setLastBlocked(data.lastBlockedLabel);
-      setLiveLeft(data.totalLeft);
+      if (!alive) return;
+      const next = readAccount(data);
+      if (next) setDebtAtStart((current) => (sessionReps === 0 ? next.debt : current));
     });
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ended]);
+
+  // "Trainieren" on the lock screen lands straight in the camera.
+  useEffect(() => {
+    if (autoStart <= 0) return;
+    void beginSession();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart]);
+
+  const beginSession = async () => {
+    let debt = account?.debt ?? 0;
+    if (isNativeApp()) {
+      const next = readAccount(await guardDebug());
+      if (next) debt = next.debt;
+    }
+    setDebtAtStart(debt);
+    setSessionReps(0);
+    setEnded(false);
+    setCamera(true);
+  };
 
   const pickActivity = (id: ActivityId) => {
     if (id === activityId) return;
     setActivityId(id);
     setSessionReps(0);
+    setDebtAtStart(account?.debt ?? 0);
     try {
       localStorage.setItem(ACTIVITY_KEY, id);
     } catch {
@@ -68,24 +118,53 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
     }
   };
 
-  /** Show the new balance at once, without waiting for the next guard tick. */
-  const syncGuard = async () => {
+  /**
+   * Push the new earned total to the guard and wait up to three seconds until
+   * its status really reports it. If it never does, the guard is not reachable
+   * and the screen says so instead of silently losing reps.
+   */
+  const pushGuard = async (expectedBonus: number) => {
+    expected.current = expectedBonus;
+    setGuardError(false);
+    await configureGuard(state.settings, expectedBonus);
     await refreshGuard();
-    const data = await guardDebug();
-    if (data) setLiveLeft(data.totalLeft);
+    const deadline = Date.now() + 3000;
+    let data = await guardDebug();
+    while (
+      Date.now() < deadline &&
+      (!data || !data.running || data.bonus < expectedBonus)
+    ) {
+      await sleep(300);
+      data = await guardDebug();
+    }
+    if (!data || !data.running || data.bonus < expectedBonus) {
+      setGuardError(true);
+      return;
+    }
+    // A newer repetition is already on its way; its answer is the current one.
+    if (expected.current !== expectedBonus) return;
+    readAccount(data);
   };
 
   const award = (reps: number) => {
     if (reps <= 0) return;
+    const before = todayOf(getState()).earned;
     addReps(activityId, reps);
     setSessionReps((count) => count + reps);
-    if (isNativeApp()) void syncGuard();
+    if (isNativeApp()) void pushGuard(before + reps * rate);
   };
 
   const undo = () => {
     if (sessionReps <= 0) return;
+    const before = todayOf(getState()).earned;
     addReps(activityId, -1);
     setSessionReps((count) => Math.max(0, count - 1));
+    if (isNativeApp()) void pushGuard(Math.max(0, before - rate));
+  };
+
+  const restartGuard = async () => {
+    await startGuard();
+    await pushGuard(expected.current || todayOf(getState()).earned);
   };
 
   if (camera) {
@@ -96,7 +175,12 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
         depth={state.settings.pushupDepth}
         onDepth={(pushupDepth) => updateSettings({ pushupDepth })}
         onRep={award}
-        leftNow={liveLeft}
+        leftNow={account?.left ?? null}
+        debtNow={account?.debt ?? null}
+        debtStart={account?.debtStart ?? debtAtStart}
+        repsToFree={repsToFree}
+        guardError={guardError}
+        onRestartGuard={() => void restartGuard()}
         onPick={pickActivity}
         onEnd={() => {
           setCamera(false);
@@ -106,21 +190,42 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
     );
   }
 
+  const restartButton = guardError ? (
+    <div className="banner danger">
+      <b>Guard nicht erreichbar – Dienst neu starten</b>
+      <span>Die Wiederholungen liegen in der App, kommen aber nicht im Wächter an.</span>
+      <button className="btn danger" onClick={() => void restartGuard()}>
+        Dienst neu starten
+      </button>
+    </div>
+  ) : null;
+
   if (ended) {
     return (
       <div className="train-full train-end">
         <div className="train-end-inner">
-          <span className="train-end-kicker">
-            {activity.emoji} {sessionReps} {sessionReps === 1 ? "Wiederholung" : "Wiederholungen"}
-          </span>
-          <div className="train-end-plus">+{earned} Min</div>
-          <p className="train-end-sub">verdient</p>
+          <span className="train-end-kicker">Gut gemacht!</span>
+          <div className="train-end-plus">+{split.earned} Min</div>
+          <p className="train-end-sub">
+            {sessionReps} {sessionReps === 1 ? "Wiederholung" : "Wiederholungen"} = {split.earned} Min verdient
+          </p>
+
+          <div className="train-split">
+            {splitLines(split).map((line) => (
+              <p className={split.debtLeft > 0 && line.startsWith("noch") ? "neg" : undefined} key={line}>
+                {line.startsWith("noch") ? line : `– ${line}`}
+              </p>
+            ))}
+          </div>
+
+          {restartButton}
+
           <div className="train-end-actions">
-            {lastBlocked && (
+            {free && lastBlocked && (
               <button
                 className="btn primary"
                 onClick={() => {
-                  void syncGuard();
+                  void refreshGuard();
                   void openLastBlockedApp();
                 }}
               >
@@ -128,7 +233,7 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
               </button>
             )}
             <button
-              className={`btn ${lastBlocked ? "ghost" : "primary"}`}
+              className={`btn ${free && lastBlocked ? "ghost" : "primary"}`}
               onClick={() => {
                 setEnded(false);
                 setSessionReps(0);
@@ -162,15 +267,26 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
         ))}
       </div>
 
+      {account && account.debt > 0 && (
+        <section className="card locked">
+          <span className="label">Schulden</span>
+          <p className="locked-title">Noch {account.debt} Min</p>
+          <p className="note">{repsToFree} Liegestütze bis du wieder frei bist.</p>
+        </section>
+      )}
+      {account && account.debt === 0 && (
+        <section className="card">
+          <span className="label">Konto</span>
+          <p className="locked-title">Noch {account.left} Min</p>
+          <p className="note">Jede Wiederholung gibt dir {rate} Min dazu.</p>
+        </section>
+      )}
+
+      {restartButton}
+
       <section className="card">
         <p className="note">{activity.frameHint}</p>
-        <button
-          className="btn primary"
-          onClick={() => {
-            setSessionReps(0);
-            setCamera(true);
-          }}
-        >
+        <button className="btn primary" onClick={() => void beginSession()}>
           Kamera starten
         </button>
         <p className="tiny">Eine Wiederholung = {rate} Min. Bildschirm bleibt an.</p>
@@ -189,7 +305,7 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
           <button className="btn" onClick={() => award(1)}>
             +1 zählen
           </button>
-            <button className="btn ghost" onClick={undo} disabled={sessionReps === 0}>
+          <button className="btn ghost" onClick={undo} disabled={sessionReps === 0}>
             Rückgängig
           </button>
         </div>

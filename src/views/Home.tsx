@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { balanceOf, dayKey, recordBorrowed, todayOf, useApp } from "../lib/store";
+import { AccountCard } from "../components/AccountCard";
+import { accountView } from "../lib/accountView";
+import { balanceOf, dayKey, debtOf, recordBorrowed, todayOf, useApp } from "../lib/store";
 import { dateShort } from "../lib/format";
 import {
   borrowMinutes,
@@ -59,20 +61,50 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
     };
   }, [native]);
 
+  const settings = state.settings;
+  const rate = settings.perRep.pushup;
   const groups = debug?.groups ?? [];
   const measured = native && debug !== null;
-  const left = measured ? debug.totalLeft : Math.max(0, balanceOf(state));
   const used = measured ? groups.reduce((sum, group) => sum + group.used, 0) : day.used;
-  const earned = measured ? debug.bonus : day.earned;
-  const firstGroup = state.settings.groups[0]?.name ?? "Social Media";
-  const debt = debug?.debt ?? 0;
-  const carry = debug?.carry ?? 0;
-  const borrowed = debug?.borrowed ?? 0;
-  const blocked = measured ? (debug?.borrowed ?? 0) + 15 > state.settings.maxDebt : day.borrowed + 15 > state.settings.maxDebt;
-  const frac = measured
-    ? (debug.totalAllowed + left > 0 ? (debug.totalAllowed - left) / Math.max(1, debug.totalAllowed) : 0)
-    : left + used > 0
-      ? used / (left + used)
+
+  // The guard's numbers, or — in the browser preview — the same arithmetic on
+  // the local ledger. Never a second account in the Android app.
+  const view = measured
+    ? accountView({
+        limit: debug.limit,
+        carry: Math.max(0, debug.carry),
+        earned: debug.bonus,
+        borrowed: debug.borrowed,
+        debtStart: debug.debtStart,
+        debt: debug.debtLeft,
+        used,
+        allowed: debug.totalAllowed,
+        left: debug.totalLeft,
+        rate,
+      })
+    : (() => {
+        const debt = debtOf(state);
+        const left = Math.max(0, balanceOf(state));
+        return accountView({
+          limit: settings.budget,
+          carry: 0,
+          earned: day.earned,
+          borrowed: day.borrowed,
+          debtStart: debt,
+          debt,
+          used: day.used,
+          allowed: left + day.used,
+          left,
+          rate,
+        });
+      })();
+
+  const left = view.free;
+  const blocked = measured ? (debug?.borrowed ?? 0) + 15 > settings.maxDebt : day.borrowed + 15 > settings.maxDebt;
+  const frac = view.hasDebt
+    ? 0
+    : view.allowed > 0
+      ? Math.min(1, Math.max(0, view.used / Math.max(1, view.allowed)))
       : 0;
 
   const borrow = async () => {
@@ -94,10 +126,12 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
 
   return (
     <div className="view home-view">
+      <AccountCard view={view} />
+
       <section className="home-hero">
-        <Dial frac={frac} tone={left > 0 ? "lime" : "red"}>
-          <span className="dial-num">{left}</span>
-          <span className="dial-unit">{left === 1 ? "Minute übrig" : "Minuten übrig"}</span>
+        <Dial frac={frac} tone={view.hasDebt || left <= 0 ? "red" : "lime"}>
+          <span className="dial-num">{view.hasDebt ? view.debt : left}</span>
+          <span className="dial-unit">{view.hasDebt ? "Minuten Schulden" : "Minuten übrig"}</span>
         </Dial>
       </section>
 
@@ -109,24 +143,6 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
           {blocked ? "Schuldenlimit erreicht" : "⏳ 15 Min borgen"}
         </button>
       </div>
-
-      {measured ? (
-        <div className="account-lines">
-          <p className="home-line">
-            {debug.limit} Min Limit + {earned} verdient
-            {carry > 0 ? ` + ${carry} Übertrag` : ""}
-            {borrowed > 0 ? ` + ${borrowed} geborgt` : ""}
-            {debt > 0 ? ` − ${debt} Schulden` : ""} = {debug.totalAllowed} Min
-          </p>
-          <p className="home-line dim">
-            {used} Min {firstGroup} genutzt · {Math.max(0, debug.totalAllowed - used)} Min verbraucht
-          </p>
-        </div>
-      ) : (
-        <p className="home-line">
-          +{earned} Min heute verdient · {used} Min {firstGroup} heute
-        </p>
-      )}
 
       {notice && <div className="banner">{notice}</div>}
       <p className="home-date">{dateShort(dayKey())}</p>

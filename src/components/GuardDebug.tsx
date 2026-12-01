@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { guardDebug, type GuardDebug } from "../lib/guard";
+import { todayOf, useApp } from "../lib/store";
 
 const OVERLAYS: Record<string, string> = {
   block: "Sperrbild ist zu sehen",
@@ -19,10 +20,13 @@ const PAUSES: Record<string, string> = {
 
 /**
  * Small read-out of the guard's last tick: the whole account in one place, so
- * it is obvious why something is locked. No arithmetic of its own.
+ * it is obvious why something is locked. No arithmetic of its own — and the
+ * one line that shows whether the app's earned minutes really arrived.
  */
 export function GuardDebugCard() {
+  const state = useApp();
   const [data, setData] = useState<GuardDebug | null>(null);
+  const appEarned = todayOf(state).earned;
 
   useEffect(() => {
     let alive = true;
@@ -42,6 +46,7 @@ export function GuardDebugCard() {
   if (!data) return null;
 
   const updated = data.updatedAt ? new Date(data.updatedAt).toLocaleTimeString() : "—";
+  const mismatch = appEarned !== data.bonus;
 
   return (
     <section className="card debug-card">
@@ -57,20 +62,32 @@ export function GuardDebugCard() {
             <b>{data.limit} Min</b>
           </div>
           <div className="debug-row">
-            <span>Verdient</span>
-            <b>+{data.bonus} Min</b>
-          </div>
-          <div className="debug-row">
             <span>Übertrag</span>
             <b>+{data.carry} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>verdient heute (App)</span>
+            <b>{appEarned} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>bonus (Guard)</span>
+            <b className={mismatch ? "neg" : undefined}>{data.bonus} Min</b>
           </div>
           <div className="debug-row">
             <span>Geborgt</span>
             <b>+{data.borrowed} Min</b>
           </div>
           <div className="debug-row">
-            <span>Schulden</span>
-            <b>−{data.debt} Min</b>
+            <span>Schulden von gestern</span>
+            <b>−{data.debtStart} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Schulden offen</span>
+            <b className={data.debtLeft > 0 ? "neg" : undefined}>{data.debtLeft} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>abbezahlt</span>
+            <b>{data.debtPaid} Min</b>
           </div>
           <div className="debug-row">
             <span>Genutzt</span>
@@ -83,6 +100,10 @@ export function GuardDebugCard() {
           <div className="debug-row">
             <span>Übrig</span>
             <b>{data.totalLeft} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Heute geöffnet</span>
+            <b>{data.opens}×</b>
           </div>
           <div className="debug-row">
             <span>App im Vordergrund</span>
@@ -104,11 +125,17 @@ export function GuardDebugCard() {
             <span>Öffnungs-Pause</span>
             <b>{PAUSES[data.pause] ?? (data.pause || "—")}</b>
           </div>
-          <div className="debug-row">
-            <span>Heute geöffnet</span>
-            <b>{data.opens}×</b>
-          </div>
         </div>
+
+        {mismatch && (
+          <div className="banner danger">
+            <b>App und Guard sind nicht gleich</b>
+            <span>
+              Die App hat {appEarned} Min verdient, der Guard kennt {data.bonus} Min. Einmal trainieren oder den Dienst
+              neu starten, dann gleicht es sich an.
+            </span>
+          </div>
+        )}
 
         {data.groups.map((group) => (
           <div className="debug-row" key={group.id}>

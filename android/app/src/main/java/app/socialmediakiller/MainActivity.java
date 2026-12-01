@@ -1,6 +1,7 @@
 package app.socialmediakiller;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,7 +18,21 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(GuardPlugin.class);
         super.onCreate(savedInstanceState);
+        handleTrainRequest(getIntent());
         askForCamera();
+    }
+
+    /** The notification's "Trainieren" action opens the camera tab. */
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleTrainRequest(intent);
+    }
+
+    private void handleTrainRequest(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("train", false)) return;
+        intent.removeExtra("train");
+        GuardService.requestTab(this, "train");
     }
 
     /**

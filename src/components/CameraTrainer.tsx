@@ -20,6 +20,15 @@ interface Props {
   onRep: (reps: number) => void;
   /** Minutes left in the guard's account, so a rep can show the new balance. */
   leftNow?: number | null;
+  /** Debt still owed, so the HUD can show what a rep pays off. */
+  debtNow?: number | null;
+  /** Debt at the start of the session, for the progress bar. */
+  debtStart?: number | null;
+  /** Repetitions still needed to be free again. */
+  repsToFree?: number | null;
+  /** The guard did not confirm the new earned total within three seconds. */
+  guardError?: boolean;
+  onRestartGuard?: () => void;
   /** X in the corner: the session is over, the caller shows the summary. */
   onEnd: () => void;
   onPick: (id: ActivityId) => void;
@@ -89,7 +98,21 @@ function repWord(reps: number): string {
  * this component only feeds it frames, speaks, and draws the numbers large
  * enough to read from a metre away.
  */
-export function CameraTrainer({ activity, rate, depth, onDepth, onRep, leftNow, onEnd, onPick }: Props) {
+export function CameraTrainer({
+  activity,
+  rate,
+  depth,
+  onDepth,
+  onRep,
+  leftNow,
+  debtNow,
+  debtStart,
+  repsToFree,
+  guardError,
+  onRestartGuard,
+  onEnd,
+  onPick,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sessionRef = useRef<RepSession | null>(null);
@@ -101,6 +124,7 @@ export function CameraTrainer({ activity, rate, depth, onDepth, onRep, leftNow, 
   const speechRef = useRef(speech);
   const [sheet, setSheet] = useState(false);
   const [debug, setDebug] = useState(false);
+  const [debtCleared, setDebtCleared] = useState(false);
   const [status, setStatus] = useState<Status>("starting");
   const [stage, setStage] = useState<Stage>("camera");
   const [error, setError] = useState("");
@@ -193,6 +217,24 @@ export function CameraTrainer({ activity, rate, depth, onDepth, onRep, leftNow, 
       // private mode: the choice just won't survive a reload
     }
   };
+
+  // The moment the last owed minute is paid: vibration, a tone and a word.
+  const previousDebt = useRef<number | null>(debtNow ?? null);
+  useEffect(() => {
+    const before = previousDebt.current;
+    const now = debtNow ?? 0;
+    previousDebt.current = debtNow ?? null;
+    if (before === null || before <= 0 || now > 0) return;
+    setDebtCleared(true);
+    try {
+      navigator.vibrate?.(180);
+    } catch {
+      // no vibration motor
+    }
+    beep();
+    const timer = setTimeout(() => setDebtCleared(false), 2600);
+    return () => clearTimeout(timer);
+  }, [debtNow, beep]);
 
   // Keep the screen on for the whole session.
   useEffect(() => {
@@ -395,6 +437,13 @@ export function CameraTrainer({ activity, rate, depth, onDepth, onRep, leftNow, 
         </div>
       </div>
 
+      {guardError && (
+        <div className="train-guard-error">
+          <span>Guard nicht erreichbar</span>
+          <button onClick={onRestartGuard}>Dienst neu starten</button>
+        </div>
+      )}
+
       {sheet && (
         <div className="train-sheet">
           <button
@@ -436,8 +485,39 @@ export function CameraTrainer({ activity, rate, depth, onDepth, onRep, leftNow, 
           </div>
           {hud.notice && <div className="train-notice">{hud.notice}</div>}
           {calibrated && activity.id === "pushup" && <div className="train-calibrated">Kalibriert ✓</div>}
+          {debtCleared && <div className="train-cleared">Schulden abbezahlt!</div>}
 
           <div className="train-hud">
+            {debtNow !== null && debtNow !== undefined && (
+              <div className={`train-debt ${debtNow > 0 ? "on" : "off"}`}>
+                {debtNow > 0 ? (
+                  <>
+                    <span className="train-debt-line">
+                      Schulden: <b>{debtNow}</b> Min
+                    </span>
+                    <div className="train-debt-bar">
+                      <span
+                        className="train-debt-fill"
+                        style={{
+                          width: `${
+                            debtStart && debtStart > 0
+                              ? Math.round(Math.min(1, Math.max(0, 1 - debtNow / debtStart)) * 100)
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    <span className="train-debt-goal">
+                      Noch {repsToFree ?? 0} Liegestütze bis du wieder frei bist
+                    </span>
+                  </>
+                ) : (
+                  <span className="train-debt-line free">
+                    +{hud.reps * rate} Min frei → jetzt {leftNow ?? "…"} Min für TikTok
+                  </span>
+                )}
+              </div>
+            )}
             <div className="train-reps" key={hud.reps}>
               {hud.reps}
             </div>
