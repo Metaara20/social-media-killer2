@@ -78,6 +78,10 @@ export interface Settings {
   schoolEnabled: boolean;
   schoolStart: number;
   schoolEnd: number;
+  /** Native only: allow the hidden "+1" counter. Off by default. */
+  manualCount: boolean;
+  /** Hash of the optional PIN that guards limits, apps and the lock. */
+  pin: string;
 }
 
 export interface DayRecord {

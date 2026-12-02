@@ -5,7 +5,6 @@ import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { BreathBreak } from "./components/BreathBreak";
 import {
-  balanceOf,
   markAccountReset,
   needsAccountReset,
   resetAccount,
@@ -14,7 +13,6 @@ import {
 } from "./lib/store";
 import {
   configureGuard,
-  guardDebug,
   guardStatus,
   isNativeApp,
   refreshGuard,
@@ -33,7 +31,11 @@ const TABS: { id: Tab; label: string; path: string }[] = [
   { id: "home", label: "Zeit", path: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
   { id: "train", label: "Training", path: "M4 14h2V10H4v4Zm14 0h2V10h-2v4ZM6 12h12M2 12h2m16 0h2" },
   { id: "stats", label: "Statistik", path: "M5 19V10m7 9V5m7 14v-6" },
-  { id: "settings", label: "Du", path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM4 16v-2m16-4v-2M6.5 8.5 5 7m13 10-1.5-1.5" },
+  {
+    id: "settings",
+    label: "Einstellungen",
+    path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM4 16v-2m16-4v-2M6.5 8.5 5 7m13 10-1.5-1.5",
+  },
 ];
 
 export default function App() {
@@ -43,7 +45,6 @@ export default function App() {
   // Bumped when the app comes back to the front, so the guard gets a fresh
   // ledger even if the day changed while it was in the background.
   const [ledgerPing, setLedgerPing] = useState(0);
-  const [guardLeft, setGuardLeft] = useState<number | null>(null);
   const state = useApp();
   const native = isNativeApp();
   const earned = todayOf(state).earned;
@@ -71,6 +72,20 @@ export default function App() {
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+    };
+  }, []);
+
+  // Looping decoration is paused while the app is not on screen. Phones keep
+  // the WebView alive in the background; without this the ring kept breathing.
+  useEffect(() => {
+    const sync = () => {
+      document.documentElement.dataset.appHidden = document.visibilityState === "hidden" ? "true" : "false";
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      delete document.documentElement.dataset.appHidden;
     };
   }, []);
 
@@ -111,37 +126,17 @@ export default function App() {
       await refreshGuard();
       const status = await guardStatus();
       if (!cancelled && status.usageAccess && status.overlay) await startGuard();
-      const debug = await guardDebug();
-      if (!cancelled && debug) setGuardLeft(debug.totalLeft);
     })();
     return () => {
       cancelled = true;
     };
   }, [native, state.settings, earned, ledgerPing]);
 
-  useEffect(() => {
-    if (!native) return;
-    let alive = true;
-    const load = () => {
-      void guardDebug().then((debug) => {
-        if (alive && debug) setGuardLeft(debug.totalLeft);
-      });
-    };
-    load();
-    const id = setInterval(load, 2000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, [native, ledgerPing, earned]);
-
   const install = async () => {
     if (!installEvent) return;
     await installEvent.prompt();
     setInstallEvent(null);
   };
-
-  const balance = balanceOf(state);
 
   return (
     <div className="app">
@@ -154,22 +149,11 @@ export default function App() {
             Killer
           </span>
         </div>
-        <div className="top-status">
-          {native ? (
-            <span className={`pill ${guardLeft !== null && guardLeft <= 0 ? "danger" : ""}`}>
-              {guardLeft === null ? "…" : guardLeft > 0 ? `${guardLeft} Min` : "gesperrt"}
-            </span>
-          ) : (
-            <span className={`pill ${balance <= 0 ? "danger" : ""}`}>
-              {balance > 0 ? `${balance} Min` : "gesperrt"}
-            </span>
-          )}
-          {installEvent && (
-            <button className="install-btn" onClick={install}>
-              App holen
-            </button>
-          )}
-        </div>
+        {installEvent && (
+          <button className="install-btn" onClick={install}>
+            App holen
+          </button>
+        )}
       </header>
 
       <main className="main">
@@ -184,7 +168,14 @@ export default function App() {
         {tab === "train" && (
           <TrainView autoStart={cameraRequest} onDone={() => setTab("home")} />
         )}
-        {tab === "stats" && <StatsView />}
+        {tab === "stats" && (
+          <StatsView
+            onTrain={() => {
+              setTab("train");
+              setCameraRequest((count) => count + 1);
+            }}
+          />
+        )}
         {tab === "settings" && <SettingsView onInstall={installEvent ? install : undefined} />}
       </main>
 
@@ -196,9 +187,11 @@ export default function App() {
             onClick={() => setTab(item.id)}
             aria-current={tab === item.id ? "page" : undefined}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-              <path d={item.path} />
-            </svg>
+            <span className="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                <path d={item.path} />
+              </svg>
+            </span>
             {item.label}
           </button>
         ))}

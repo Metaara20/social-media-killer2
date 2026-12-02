@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { AccountCard } from "../components/AccountCard";
 import { accountView } from "../lib/accountView";
 import { balanceOf, dayKey, debtOf, recordBorrowed, todayOf, useApp } from "../lib/store";
 import { dateShort } from "../lib/format";
+import { tapFeedback } from "../lib/haptics";
 import {
   borrowMinutes,
   guardDebug,
@@ -11,32 +12,11 @@ import {
   type GuardDebug,
 } from "../lib/guard";
 
-function Dial({ frac, tone, children }: { frac: number; tone: "lime" | "red"; children: ReactNode }) {
-  const radius = 88;
-  const circumference = 2 * Math.PI * radius;
-  const clamped = Math.min(1, Math.max(0, frac));
-  return (
-    <div className="dial">
-      <svg viewBox="0 0 200 200" className="dial-svg" aria-hidden="true">
-        <circle className="dial-track" cx="100" cy="100" r={radius} />
-        <circle
-          className={`dial-fill tone-${tone}`}
-          cx="100"
-          cy="100"
-          r={radius}
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - clamped)}
-        />
-      </svg>
-      <div className="dial-center">{children}</div>
-    </div>
-  );
-}
-
 /**
  * One screen, three things: how much time is left, train, borrow. In the
  * Android app the guard owns the account, so this view only displays its
- * numbers — it never adds up a second budget of its own.
+ * numbers — it never adds up a second budget of its own. The ring carries the
+ * only big number on the screen.
  */
 export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorrowed?: () => void }) {
   const state = useApp();
@@ -99,16 +79,11 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
         });
       })();
 
-  const left = view.free;
   const blocked = measured ? (debug?.borrowed ?? 0) + 15 > settings.maxDebt : day.borrowed + 15 > settings.maxDebt;
-  const frac = view.hasDebt
-    ? 0
-    : view.allowed > 0
-      ? Math.min(1, Math.max(0, view.used / Math.max(1, view.allowed)))
-      : 0;
 
   const borrow = async () => {
     if (blocked) return;
+    tapFeedback(8);
     if (native) {
       const ok = await borrowMinutes(15);
       if (!ok) {
@@ -128,15 +103,14 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
     <div className="view home-view">
       <AccountCard view={view} />
 
-      <section className="home-hero">
-        <Dial frac={frac} tone={view.hasDebt || left <= 0 ? "red" : "lime"}>
-          <span className="dial-num">{view.hasDebt ? view.debt : left}</span>
-          <span className="dial-unit">{view.hasDebt ? "Minuten Schulden" : "Minuten übrig"}</span>
-        </Dial>
-      </section>
-
       <div className="home-actions">
-        <button className="btn primary home-train" onClick={onTrain}>
+        <button
+          className="btn primary home-train"
+          onClick={() => {
+            tapFeedback(12);
+            onTrain();
+          }}
+        >
           💪 Trainieren
         </button>
         <button className="btn home-borrow" disabled={blocked} onClick={() => void borrow()}>

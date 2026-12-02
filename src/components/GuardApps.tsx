@@ -1,30 +1,54 @@
-import { useEffect, useMemo, useState } from "react";
-import { KNOWN_APPS, appLabel, type GuardApp } from "../lib/apps";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  KNOWN_APPS,
+  appFamilies,
+  appLabel,
+  familyKey,
+  type AppFamily,
+  type GuardApp,
+} from "../lib/apps";
 import { isNativeApp, listGuardApps } from "../lib/guard";
+import { LIMIT_WAIT_SECONDS } from "../lib/safety";
 import { updateSettings, useApp } from "../lib/store";
+import { useDelayedAction } from "../lib/useDelayed";
 import type { AppGroup } from "../lib/types";
-import { Range } from "./Range";
+import { DraftRange } from "./Range";
+import { PendingBanner } from "./Safety";
 
 /**
- * Groups of watched apps, each with its own daily limit. An app belongs to
- * exactly one group, so the limits never fight each other.
+ * Groups of watched apps, each with its own daily limit. One row per app, not
+ * per install variant. A raised limit or a removed app waits thirty seconds
+ * (and asks for the PIN when one is set), so a quick tap cannot widen the
+ * fence.
  */
-export function GuardApps() {
+export function GuardApps({ onProtected }: { onProtected?: (run: () => void) => void } = {}) {
   const { settings } = useApp();
   const groups = settings.groups;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+
   const [apps, setApps] = useState<GuardApp[]>(KNOWN_APPS);
+  const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const { pending, left, schedule, cancel } = useDelayedAction(LIMIT_WAIT_SECONDS);
 
   useEffect(() => {
     let alive = true;
     void listGuardApps().then((next) => {
-      if (alive) setApps(next);
+      if (!alive) return;
+      setApps(next);
+      setLoading(false);
     });
     return () => {
       alive = false;
     };
   }, []);
+
+  const families = useMemo(() => appFamilies(apps), [apps]);
+  const familyByKey = useMemo(() => new Map(families.map((family) => [family.key, family])), [families]);
+  const familyOf = (pkg: string): AppFamily =>
+    familyByKey.get(familyKey(pkg)) ?? { key: familyKey(pkg), label: appLabel(pkg, apps), packages: [pkg] };
 
   const groupOf = useMemo(() => {
     const map = new Map<string, string>();
@@ -32,41 +56,84 @@ export function GuardApps() {
     return map;
   }, [groups]);
 
-  const saveGroups = (next: AppGroup[]) => updateSettings({ groups: next });
+  const protect = onProtected ?? ((run: () => void) => run());
 
   const patchGroup = (id: string, patch: Partial<AppGroup>) =>
-    saveGroups(groups.map((group) => (group.id === id ? { ...group, ...patch } : group)));
+    updateSettings({
+      groups: groupsRef.current.map((group) => (group.id === id ? { ...group, ...patch } : group)),
+    });
 
-  const toggle = (pkg: string, groupId: string) => {
-    const current = groups.find((group) => group.id === groupId);
-    if (!current) return;
-    const had = current.packages.includes(pkg);
-    saveGroups(
-      groups.map((group) => {
-        const rest = group.packages.filter((item) => item !== pkg);
-        if (group.id !== groupId) return { ...group, packages: rest };
-        return { ...group, packages: had ? rest : [...rest, pkg] };
+  const changeLimit = (group: AppGroup, minutes: number) => {
+    if (minutes <= group.minutes) {
+      patchGroup(group.id, { minutes });
+      return;
+    }
+    protect(() => schedule(`Limit ${minutes} Min für ${group.name}`, () => patchGroup(group.id, { minutes })));
+  };
+
+  const removeFamily = (family: AppFamily, groupId: string) => {
+    protect(() =>
+      schedule(`${family.label} entfernen`, () => {
+        updateSettings({
+          groups: groupsRef.current.map((group) =>
+            group.id === groupId
+              ? { ...group, packages: group.packages.filter((pkg) => !family.packages.includes(pkg)) }
+              : group,
+          ),
+        });
       }),
     );
   };
 
+  const toggleFamily = (family: AppFamily, groupId: string) => {
+    const current = groupsRef.current;
+    const group = current.find((item) => item.id === groupId);
+    if (!group) return;
+    const inside = family.packages.every((pkg) => group.packages.includes(pkg));
+    if (inside) {
+      removeFamily(family, groupId);
+      return;
+    }
+    updateSettings({
+      groups: current.map((item) => {
+        const rest = item.packages.filter((pkg) => !family.packages.includes(pkg));
+        return item.id === groupId ? { ...item, packages: [...rest, ...family.packages] } : { ...item, packages: rest };
+      }),
+    });
+  };
+
   const addGroup = () => {
     const id = `group-${Date.now().toString(36)}`;
-    saveGroups([...groups, { id, name: "Neue Gruppe", minutes: 20, packages: [] }]);
+    updateSettings({ groups: [...groupsRef.current, { id, name: "Neue Gruppe", minutes: 20, packages: [] }] });
     setEditing(id);
     setQuery("");
   };
 
-  const removeGroup = (id: string) => {
-    saveGroups(groups.filter((group) => group.id !== id));
-    if (editing === id) setEditing(null);
+  const removeGroup = (group: AppGroup) => {
+    protect(() =>
+      schedule(`Gruppe ${group.name} entfernen`, () => {
+        updateSettings({ groups: groupsRef.current.filter((item) => item.id !== group.id) });
+      }),
+    );
   };
 
-  const visible = apps.filter((app) => {
+  const visible = families.filter((family) => {
     const needle = query.trim().toLowerCase();
     if (!needle) return true;
-    return app.label.toLowerCase().includes(needle) || app.pkg.toLowerCase().includes(needle);
+    return (
+      family.label.toLowerCase().includes(needle) ||
+      family.packages.some((pkg) => pkg.toLowerCase().includes(needle))
+    );
   });
+
+  const tagsOf = (group: AppGroup): AppFamily[] => {
+    const unique = new Map<string, AppFamily>();
+    for (const pkg of group.packages) {
+      const family = familyOf(pkg);
+      unique.set(family.key, family);
+    }
+    return [...unique.values()];
+  };
 
   return (
     <section className="card">
@@ -80,6 +147,8 @@ export function GuardApps() {
         Steck die Apps, in denen du Zeit verlierst, in Gruppen — jede Gruppe hat ihr eigenes Tageslimit. Der Wächter
         deckt nur diese Apps ab.
       </p>
+
+      <PendingBanner label={pending?.label ?? ""} left={left} onCancel={cancel} />
 
       {groups.length === 0 && (
         <p className="note">
@@ -97,33 +166,33 @@ export function GuardApps() {
               aria-label="Name der Gruppe"
               onChange={(event) => patchGroup(group.id, { name: event.target.value })}
             />
-            <button className="link-btn" onClick={() => removeGroup(group.id)}>
+            <button className="link-btn" onClick={() => removeGroup(group)}>
               Entfernen
             </button>
           </div>
 
-          <Range
+          <DraftRange
             label="Tageslimit dieser Gruppe"
             value={group.minutes}
             min={0}
             max={240}
             step={5}
-            suffix={group.minutes === 0 ? "locked" : "min"}
-            onChange={(minutes) => patchGroup(group.id, { minutes })}
+            suffix="Min"
+            onCommit={(minutes) => changeLimit(group, minutes)}
           />
 
           <div className="tag-row">
             {group.packages.length === 0 ? (
               <span className="tiny">Noch keine Apps in dieser Gruppe.</span>
             ) : (
-              group.packages.map((pkg) => (
+              tagsOf(group).map((family) => (
                 <button
-                  key={pkg}
+                  key={family.key}
                   className="tag"
-                  onClick={() => toggle(pkg, group.id)}
-                  aria-label={`${appLabel(pkg, apps)} entfernen`}
+                  onClick={() => removeFamily(family, group.id)}
+                  aria-label={`${family.label} entfernen`}
                 >
-                  {appLabel(pkg, apps)} ×
+                  {family.label} ×
                 </button>
               ))
             )}
@@ -142,24 +211,27 @@ export function GuardApps() {
                 onChange={(event) => setQuery(event.target.value)}
               />
               <div className="app-list">
-                {visible.length === 0 && <p className="app-empty">Keine App passt dazu.</p>}
-                {visible.map((app) => {
-                  const owner = groupOf.get(app.pkg);
-                  const checked = owner === group.id;
-                  return (
-                    <label className="app-row" key={app.pkg}>
-                      <span className="app-name">
-                        {app.label}
-                        {owner && !checked && (
-                          <span className="app-owner">
-                            in {groups.find((item) => item.id === owner)?.name ?? "anderer Gruppe"}
-                          </span>
-                        )}
-                      </span>
-                      <input type="checkbox" checked={checked} onChange={() => toggle(app.pkg, group.id)} />
-                    </label>
-                  );
-                })}
+                {loading && <p className="app-empty">Lade Apps …</p>}
+                {!loading && visible.length === 0 && <p className="app-empty">Keine App passt dazu.</p>}
+                {!loading &&
+                  visible.map((family) => {
+                    const ownerPkg = family.packages.find((pkg) => groupOf.has(pkg));
+                    const owner = ownerPkg ? groupOf.get(ownerPkg) : undefined;
+                    const checked = family.packages.some((pkg) => groupOf.get(pkg) === group.id);
+                    return (
+                      <label className="app-row" key={family.key}>
+                        <span className="app-name">
+                          {family.label}
+                          {owner && !checked && (
+                            <span className="app-owner">
+                              in {groups.find((item) => item.id === owner)?.name ?? "anderer Gruppe"}
+                            </span>
+                          )}
+                        </span>
+                        <input type="checkbox" checked={checked} onChange={() => toggleFamily(family, group.id)} />
+                      </label>
+                    );
+                  })}
               </div>
             </div>
           )}
@@ -172,7 +244,7 @@ export function GuardApps() {
 
       <p className="tiny">
         {isNativeApp()
-          ? "Das ist die Liste der Apps auf deinem Handy. Verdiente Minuten kommen zu jeder Gruppe dazu."
+          ? "Das ist die Liste der Apps auf deinem Handy. Verdiente Minuten kommen zu jeder Gruppe dazu. Mehrere Pakete derselben App (TikTok und TikTok Asia) schalten zusammen."
           : "Im Browser wählst du aus einer bekannten Liste. Die installierte Android-App zeigt die Apps, die wirklich auf deinem Handy sind."}
       </p>
     </section>

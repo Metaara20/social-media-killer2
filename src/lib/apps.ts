@@ -41,6 +41,51 @@ export const KNOWN_APPS: GuardApp[] = [
   { pkg: "com.tinder", label: "Tinder" },
 ];
 
+/**
+ * One row per app, not per install variant. TikTok ships as a global and an
+ * Asia build with different package names; the picker should still show one
+ * "TikTok" and switch both on together.
+ */
+export interface AppFamily {
+  key: string;
+  label: string;
+  packages: string[];
+}
+
+const FAMILY: Record<string, string> = {
+  "com.zhiliaoapp.musically": "tiktok",
+  "com.ss.android.ugc.trill": "tiktok",
+  "com.ss.android.ugc.aweme": "douyin",
+  "com.instagram.android": "instagram",
+  "com.instagram.barcelona": "threads",
+  "com.google.android.youtube": "youtube",
+  "com.google.android.apps.youtube.music": "youtube-music",
+  "com.facebook.katana": "facebook",
+  "com.facebook.orca": "messenger",
+};
+
+export function familyKey(pkg: string): string {
+  return FAMILY[pkg] ?? pkg;
+}
+
+const baseLabel = (label: string): string => label.replace(/\s*\(.*?\)\s*$/, "").trim() || label;
+
+/** Groups the installed packages into one entry per app. */
+export function appFamilies(apps: GuardApp[]): AppFamily[] {
+  const families = new Map<string, AppFamily>();
+  for (const app of apps) {
+    const key = familyKey(app.pkg);
+    const found = families.get(key);
+    if (found) {
+      if (!found.packages.includes(app.pkg)) found.packages.push(app.pkg);
+      if (app.label.length < found.label.length) found.label = app.label;
+      continue;
+    }
+    families.set(key, { key, label: baseLabel(app.label), packages: [app.pkg] });
+  }
+  return [...families.values()].map((family) => ({ ...family, label: baseLabel(family.label) }));
+}
+
 /** A readable name for a package, even one the picker has never seen. */
 export function appLabel(pkg: string, apps: GuardApp[] = KNOWN_APPS): string {
   return apps.find((app) => app.pkg === pkg)?.label ?? pkg.split(".").slice(-1)[0] ?? pkg;

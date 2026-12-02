@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { CameraTrainer } from "../components/CameraTrainer";
+import { CountUp } from "../components/CountUp";
 import { ACTIVITIES, type ActivityId } from "../lib/types";
 import { addReps, getState, todayOf, updateSettings, useApp } from "../lib/store";
 import {
@@ -53,6 +54,10 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
 
   const activity = ACTIVITIES.find((item) => item.id === activityId) ?? ACTIVITIES[0];
   const rate = state.settings.perRep[activityId];
+  // In the Android app the camera counts; the hidden "+1" stays off unless it
+  // was unlocked in the settings. In a browser there is no camera guard, so
+  // the preview keeps its counter.
+  const manual = !isNativeApp() || state.settings.manualCount;
   const day = todayOf(state);
   const earned = sessionReps * rate;
   const split = splitTraining(sessionReps, rate, debtAtStart);
@@ -205,7 +210,9 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
       <div className="train-full train-end">
         <div className="train-end-inner">
           <span className="train-end-kicker">Gut gemacht!</span>
-          <div className="train-end-plus">+{split.earned} Min</div>
+          <div className="train-end-plus">
+            +<CountUp value={split.earned} duration={900} from={0} /> Min
+          </div>
           <p className="train-end-sub">
             {sessionReps} {sessionReps === 1 ? "Wiederholung" : "Wiederholungen"} = {split.earned} Min verdient
           </p>
@@ -301,14 +308,21 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
           {sessionReps}
           <span> {activity.plural}</span>
         </div>
-        <div className="row-gap">
-          <button className="btn" onClick={() => award(1)}>
-            +1 zählen
-          </button>
-          <button className="btn ghost" onClick={undo} disabled={sessionReps === 0}>
-            Rückgängig
-          </button>
-        </div>
+        {manual ? (
+          <div className="row-gap">
+            <button className="btn" onClick={() => award(1)}>
+              +1 zählen
+            </button>
+            <button className="btn ghost" onClick={undo} disabled={sessionReps === 0}>
+              Rückgängig
+            </button>
+          </div>
+        ) : (
+          <p className="tiny">
+            Gezählt wird über die Kamera. Manuelles Zählen lässt sich in den Einstellungen unter Training
+            freischalten.
+          </p>
+        )}
       </section>
 
       <section className="card">

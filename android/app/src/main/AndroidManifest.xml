@@ -48,6 +48,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- A short tap when Training or Borrow is pressed. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- The rep counter runs the camera inside the WebView. Without this the
          WebView refuses getUserMedia, so the trainer never starts. -->

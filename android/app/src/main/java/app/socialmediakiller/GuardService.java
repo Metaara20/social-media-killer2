@@ -961,13 +961,17 @@ public class GuardService extends Service {
         return app == null ? 0 : Math.max(0, app.optInt("opens", 0));
     }
 
-    /** The last seven days, per app, for the statistics view. */
+    /**
+     * The last two weeks, per app. The statistics view shows the last seven
+     * days and compares them with the seven before, so both weeks have to be
+     * in the snapshot.
+     */
     static JSObject statsSnapshot(Context context) {
         SharedPreferences store = prefs(context);
         JSONObject all = statsAll(store);
         JSArray days = new JSArray();
 
-        for (int offset = 6; offset >= 0; offset--) {
+        for (int offset = 13; offset >= 0; offset--) {
             Calendar calendar = Calendar.getInstance();
             calendar.add(Calendar.DAY_OF_MONTH, -offset);
             String key = dayKeyOf(

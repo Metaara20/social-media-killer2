@@ -1,48 +1,75 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
+  accountBreakdown,
   accountProgressLabel,
   accountSubtitle,
-  accountTitle,
+  ringFraction,
+  type AccountLine,
   type AccountView,
 } from "../lib/accountView";
+import { CountUp } from "./CountUp";
 
 /** One +/- line of the account. */
-function Row({ label, value, unit = "Min" }: { label: string; value: number; unit?: string }) {
-  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+function Row({ line, index }: { line: AccountLine; index: number }) {
+  const sign = line.info ? "" : line.value > 0 ? "+" : line.value < 0 ? "−" : "";
   return (
-    <div className="account-row">
-      <span>{label}</span>
-      <b className={value < 0 ? "neg" : undefined}>
+    <div
+      className={`account-row${line.info ? " info" : ""}`}
+      style={{ animationDelay: `${index * 24}ms` }}
+    >
+      <span>{line.label}</span>
+      <b className={line.info ? undefined : line.value < 0 ? "neg" : undefined}>
         {sign}
-        {Math.abs(value)} {unit}
+        {Math.abs(line.value)} Min
       </b>
     </div>
   );
 }
 
+function Ring({ frac, tone, children }: { frac: number; tone: "lime" | "red"; children: ReactNode }) {
+  const radius = 88;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.min(1, Math.max(0, frac));
+  return (
+    <div className={`dial dial-${tone}`}>
+      <svg viewBox="0 0 200 200" className="dial-svg" aria-hidden="true">
+        <circle className="dial-track" cx="100" cy="100" r={radius} />
+        <circle
+          className={`dial-fill tone-${tone}`}
+          cx="100"
+          cy="100"
+          r={radius}
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - clamped)}
+        />
+      </svg>
+      <div className="dial-center">{children}</div>
+    </div>
+  );
+}
+
 /**
- * The account as one big, readable number. Everything comes from the guard's
- * snapshot; this card only formats it.
+ * The one big number, once. Without debt the green ring is the time that is
+ * left and drains as the day is used; with debt the red ring fills while the
+ * debt is paid off. The arithmetic hides behind a small link.
  */
 export function AccountCard({ view }: { view: AccountView | null }) {
   const [open, setOpen] = useState(false);
   if (!view) return null;
+  const lines = accountBreakdown(view);
+  const debt = view.hasDebt;
 
   return (
-    <section className={`account-card ${view.hasDebt ? "is-debt" : "is-free"}`}>
-      <span className="account-kicker">{view.hasDebt ? "Schulden" : "Heute frei"}</span>
-      <p className="account-big">
-        <b>{view.hasDebt ? view.debt : view.free}</b> Min
-      </p>
-      <p className="account-sub">{accountTitle(view)}</p>
-      <p className="account-sub dim">{accountSubtitle(view)}</p>
+    <section className={`account-ring ${debt ? "is-debt" : "is-free"}`} aria-label="Zeitkonto">
+      <Ring frac={ringFraction(view)} tone={debt ? "red" : "lime"}>
+        <span className="ring-num">
+          <CountUp value={debt ? view.debt : view.free} />
+          <small>Min</small>
+        </span>
+        <span className="ring-sub">{debt ? accountSubtitle(view) : "für TikTok & Co."}</span>
+      </Ring>
 
-      {view.hasDebt ? (
-        <div className="account-progress">
-          <span className="account-progress-fill" style={{ width: `${Math.round(view.progress * 100)}%` }} />
-        </div>
-      ) : null}
-      <p className="account-progress-label">{accountProgressLabel(view)}</p>
+      {debt && <p className="ring-foot">{accountProgressLabel(view)}</p>}
 
       <button className="account-toggle" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
         {open ? "Zuklappen" : "So setzt sich das zusammen"}
@@ -50,21 +77,19 @@ export function AccountCard({ view }: { view: AccountView | null }) {
 
       {open && (
         <div className="account-breakdown">
-          <Row label="Tageslimit" value={view.limit} />
-          <Row label="Rest von gestern" value={view.carry} />
-          <Row label="verdient heute" value={view.earned} />
-          <Row label="geborgt heute" value={view.borrowed} />
-          <Row label="Schulden von gestern" value={-view.debtStart} />
-          <Row label="schon genutzt" value={-view.used} />
+          {lines.map((line, index) => (
+            <Row key={line.label} line={line} index={index} />
+          ))}
           <div className="account-row total">
             <span>verfügbar</span>
-            <b>
-              {view.free} Min
-            </b>
+            <b>{view.free} Min</b>
           </div>
           <p className="tiny">
             Erst wenn die Schulden weg sind, zählt neu verdiente Zeit wieder für TikTok &amp; Co. Nutzung bezahlt keine
             Schulden.
+            {lines.some((line) => line.info)
+              ? " Graue Zeilen zählen nicht mit – sie zeigen nur, was dein Limit heute nicht mehr hergibt."
+              : ""}
           </p>
         </div>
       )}

@@ -77,6 +77,12 @@ export function accountView(input: AccountNumbers): AccountView {
   return {
     ...input,
     rate,
+    limit: whole(input.limit),
+    carry: whole(input.carry),
+    earned: whole(input.earned),
+    borrowed: whole(input.borrowed),
+    used: whole(input.used),
+    allowed: whole(input.allowed),
     debtStart,
     debt,
     left: free,
@@ -87,6 +93,74 @@ export function accountView(input: AccountNumbers): AccountView {
     repsPaid: repsFor(paid, rate),
     progress: debtStart > 0 ? Math.min(1, paid / debtStart) : 0,
   };
+}
+
+/** One line of the open account card. */
+export interface AccountLine {
+  label: string;
+  /** Signed minutes. All lines without `info` add up to `AccountView.free`. */
+  value: number;
+  /** Explains the account but does not count in the sum. */
+  info?: boolean;
+}
+
+/** Sum of the lines that count — always the big number on the card. */
+export function breakdownTotal(lines: AccountLine[]): number {
+  return lines.reduce((sum, line) => sum + (line.info ? 0 : line.value), 0);
+}
+
+/**
+ * The open account, line by line, and it always adds up to the big number.
+ *
+ * The debt may only take what the day really holds: first the minutes earned,
+ * carried and borrowed today, then only as much of the limit as there is
+ * limit. Everything the day cannot hold any more is named on its own line;
+ * that line explains, it does not count. The same goes for usage beyond the
+ * limit — it is shown, but the account never goes below zero.
+ */
+export function accountBreakdown(view: AccountView): AccountLine[] {
+  const extras = view.carry + view.earned + view.borrowed;
+  const paidByTime = Math.min(view.debtStart, extras);
+  const openDebt = view.debtStart - paidByTime;
+  const debtFromLimit = Math.min(openDebt, view.limit);
+  const rest = openDebt - debtFromLimit;
+  // The guard never counts more usage than the day allowed.
+  const usedShown = Math.min(view.used, view.allowed);
+
+  const lines: AccountLine[] = [
+    { label: "Tageslimit", value: view.limit },
+    { label: "Rest von gestern", value: view.carry },
+    { label: "verdient heute", value: view.earned },
+    { label: "geborgt heute", value: view.borrowed },
+  ];
+  if (paidByTime > 0) lines.push({ label: "Schulden bezahlt mit deiner Zeit", value: -paidByTime });
+  if (debtFromLimit > 0) lines.push({ label: "Schulden vom Limit abgezogen", value: -debtFromLimit });
+  lines.push({ label: "schon genutzt", value: -usedShown });
+
+  // Earned minutes can count in every group; name that instead of letting the
+  // sum drift away from the number at the top.
+  const gap = view.free - breakdownTotal(lines);
+  if (gap > 0) lines.push({ label: "verdiente Minuten, die jede Gruppe bekommt", value: gap });
+  if (gap < 0) lines.push({ label: "mehr genutzt, als dein Limit hergibt", value: gap });
+
+  if (rest > 0) lines.push({ label: "Schulden, die dein Limit nicht mehr senken", value: rest, info: true });
+  if (view.used > usedShown) {
+    lines.push({ label: "über deinem Limit genutzt", value: view.used - usedShown, info: true });
+  }
+  return lines;
+}
+
+/**
+ * How full the ring on the home screen is. Without debt it is the free time
+ * left, so it drains as the day is used. With debt it is the part already
+ * paid, so it fills while you train.
+ */
+export function ringFraction(view: AccountView): number {
+  if (view.hasDebt) {
+    return view.debtStart > 0 ? Math.min(1, Math.max(0, view.paid / view.debtStart)) : 0;
+  }
+  if (view.allowed <= 0) return 0;
+  return Math.min(1, Math.max(0, view.free / view.allowed));
 }
 
 /** Big line on the home card and the lock screen. */

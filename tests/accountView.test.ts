@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { accountSummary } from "../src/lib/guardBudget";
 import {
+  accountBreakdown,
   accountProgressLabel,
   accountTitle,
   accountView,
+  breakdownTotal,
+  type AccountLine,
   lockRule,
   lockTitle,
   notificationText,
   remainingDebt,
+  ringFraction,
   splitLines,
   splitTraining,
   type AccountNumbers,
@@ -69,6 +74,122 @@ describe("the one account", () => {
   });
 });
 
+const line = (lines: AccountLine[], label: string): number =>
+  lines.filter((entry) => entry.label === label).reduce((sum, entry) => sum + entry.value, 0);
+
+const sumOf = (lines: AccountLine[], label: string): number =>
+  lines.filter((entry) => entry.label === label).reduce((sum, entry) => sum + Math.abs(entry.value), 0);
+
+describe("the open account adds up", () => {
+  test("90 owed, 55 limit and 50 earned end at 0 instead of −15", () => {
+    // The guard holds this day at 15 allowed, 30 already used: nothing is left.
+    const view = accountView(
+      base({ limit: 55, earned: 50, debtStart: 90, debt: 40, used: 30, allowed: 15, left: 0 }),
+    );
+    const lines = accountBreakdown(view);
+    expect(lines.filter((entry) => !entry.info).map((entry) => [entry.label, entry.value])).toEqual([
+      ["Tageslimit", 55],
+      ["Rest von gestern", 0],
+      ["verdient heute", 50],
+      ["geborgt heute", 0],
+      ["Schulden bezahlt mit deiner Zeit", -50],
+      ["Schulden vom Limit abgezogen", -40],
+      ["schon genutzt", -15],
+    ]);
+    expect(breakdownTotal(lines)).toBe(view.free);
+    // The debt is accounted for in full: paid time + limit + rest.
+    expect(
+      sumOf(lines, "Schulden bezahlt mit deiner Zeit") +
+        sumOf(lines, "Schulden vom Limit abgezogen") +
+        sumOf(lines, "Schulden, die dein Limit nicht mehr senken"),
+    ).toBe(view.debtStart);
+    // What was used beyond the allowance is named, not added.
+    expect(line(lines, "über deinem Limit genutzt")).toBe(15);
+  });
+
+  test("debt bigger than the limit shows what the limit cannot take", () => {
+    const view = accountView(
+      base({ limit: 55, debtStart: 90, debt: 90, used: 20, allowed: 0, left: 0 }),
+    );
+    const lines = accountBreakdown(view);
+    expect(breakdownTotal(lines)).toBe(0);
+    expect(line(lines, "Schulden vom Limit abgezogen")).toBe(-55);
+    expect(line(lines, "Schulden, die dein Limit nicht mehr senken")).toBe(35);
+    expect(line(lines, "über deinem Limit genutzt")).toBe(20);
+  });
+
+  test("without debt the lines are just limit, earned and usage", () => {
+    const view = accountView(base({ limit: 55, earned: 20, used: 10, allowed: 75, left: 65 }));
+    const lines = accountBreakdown(view);
+    expect(lines.map((entry) => entry.label)).toEqual([
+      "Tageslimit",
+      "Rest von gestern",
+      "verdient heute",
+      "geborgt heute",
+      "schon genutzt",
+    ]);
+    expect(breakdownTotal(lines)).toBe(65);
+  });
+
+  test("earned minutes that count in every group are a line of their own", () => {
+    // Two groups each get the earned minutes, so the day holds more than
+    // limit + earned. The card says so instead of drifting off.
+    const summary = accountSummary({
+      groups: [
+        { id: "social", limit: 25, used: 10 },
+        { id: "video", limit: 30, used: 5 },
+      ],
+      earned: 50,
+      carry: 0,
+      borrowedToday: 0,
+      debtCarry: 0,
+    });
+    const view = accountView({ ...summary, debtStart: 0, debt: 0, rate: 2 });
+    const lines = accountBreakdown(view);
+    expect(line(lines, "verdiente Minuten, die jede Gruppe bekommt")).toBe(50);
+    expect(breakdownTotal(lines)).toBe(view.free);
+  });
+
+  test("the lines always hit the guard's number", () => {
+    const limits = [0, 30, 55];
+    const earneds = [0, 20, 50, 100];
+    const debts = [0, 40, 90];
+    const useds = [0, 15, 30, 70];
+    const carries = [0, 10];
+    for (const limit of limits) {
+      for (const earned of earneds) {
+        for (const carried of carries) {
+          for (const debtCarry of debts) {
+            for (const used of useds) {
+              const summary = accountSummary({
+                groups: [{ id: "social", limit, used }],
+                earned,
+                carry: carried,
+                borrowedToday: 0,
+                debtCarry,
+              });
+              const view = accountView({
+                ...summary,
+                debtStart: debtCarry,
+                debt: remainingDebt(debtCarry, earned, carried, 0),
+                rate: 2,
+              });
+              const lines = accountBreakdown(view);
+              const where = `limit ${limit}, earned ${earned}, carry ${carried}, debt ${debtCarry}, used ${used}`;
+              expect({ where, total: breakdownTotal(lines) }).toEqual({ where, total: view.free });
+              expect({ where, debt: breakdownTotal([
+                { label: "paid", value: sumOf(lines, "Schulden bezahlt mit deiner Zeit") },
+                { label: "limit", value: sumOf(lines, "Schulden vom Limit abgezogen") },
+                { label: "rest", value: sumOf(lines, "Schulden, die dein Limit nicht mehr senken") },
+              ]) }).toEqual({ where, debt: debtCarry });
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
 describe("the training split", () => {
   test("50 reps pay 40 minutes of debt and leave 10 free", () => {
     const split = splitTraining(50, 1, 40);
@@ -96,5 +217,28 @@ describe("the training split", () => {
     expect(split.earned).toBe(20);
     expect(split.paid).toBe(0);
     expect(split.free).toBe(20);
+  });
+});
+
+describe("the home ring", () => {
+  test("without debt it shows the time that is left", () => {
+    const view = accountView(base({ allowed: 100, left: 40 }));
+    expect(ringFraction(view)).toBeCloseTo(0.4);
+  });
+
+  test("with debt it fills as the debt is paid", () => {
+    const view = accountView(base({ debtStart: 90, debt: 40, left: 0, allowed: 0 }));
+    expect(view.paid).toBe(50);
+    expect(ringFraction(view)).toBeCloseTo(50 / 90);
+  });
+
+  test("a cleared debt ring starts empty again", () => {
+    const view = accountView(base({ debtStart: 90, debt: 0, left: 0, allowed: 30 }));
+    expect(view.hasDebt).toBe(false);
+    expect(ringFraction(view)).toBe(0);
+  });
+
+  test("the ring never goes past a full circle", () => {
+    expect(ringFraction(accountView(base({ allowed: 30, left: 90 })))).toBe(1);
   });
 });

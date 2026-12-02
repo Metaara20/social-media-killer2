@@ -18,6 +18,8 @@ export const DEFAULT_SETTINGS: Settings = {
   schoolEnabled: false,
   schoolStart: 8,
   schoolEnd: 14,
+  manualCount: false,
+  pin: "",
   groups: [
     {
       id: "social",
@@ -127,6 +129,9 @@ function load(): AppState {
         schoolEnabled: settings.schoolEnabled === true,
         schoolStart: clampNum(settings.schoolStart, base.settings.schoolStart, 0, 23),
         schoolEnd: clampNum(settings.schoolEnd, base.settings.schoolEnd, 0, 23),
+        manualCount: settings.manualCount === true,
+        pin:
+          typeof settings.pin === "string" && /^[0-9a-z]{1,12}$/.test(settings.pin) ? settings.pin : "",
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -298,6 +303,8 @@ export interface SettingsPatch {
   schoolEnabled?: boolean;
   schoolStart?: number;
   schoolEnd?: number;
+  manualCount?: boolean;
+  pin?: string;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }
