@@ -68,8 +68,14 @@ export interface Settings {
   openPause: OpenPauseType;
   /** Seconds the opening breath (and the mirror) stays on screen. */
   pauseSeconds: number;
+  /** The pause grows with every opening of the day. */
+  pauseGrow: boolean;
+  /** Longest growing pause of the day, in seconds. */
+  pauseGrowMax: number;
   /** Coming back inside this many minutes skips the opening pause. */
   pauseSkipMinutes: number;
+  /** The intent question also sets a mini limit for this visit. */
+  intentLimit: boolean;
   /** Quiet hours: watched apps are locked for the whole window. */
   quietEnabled: boolean;
   quietStart: number;
@@ -82,6 +88,20 @@ export interface Settings {
   manualCount: boolean;
   /** Hash of the optional PIN that guards limits, apps and the lock. */
   pin: string;
+  /** Party sessions allowed per week. 0 = no party. */
+  partyMaxPerWeek: number;
+  /** Your own sentence, shown on the lock screen and in the pause. */
+  reason: string;
+  /** Five words for the vocabulary alternative. */
+  vocab: string[];
+  /** Minutes credited for a finished alternative. Breathing stays at 0. */
+  altBonus: number;
+  /** Screen time per day before the app, for the weekly review. */
+  baselineMinutes: number;
+  /** Length of one episode of your series, for the comparison. */
+  episodeMinutes: number;
+  /** Show the streak / goal on the home screen. */
+  goalEnabled: boolean;
 }
 
 export interface DayRecord {
@@ -94,6 +114,8 @@ export interface DayRecord {
   borrowed: number;
   reps: Record<ActivityId, number>;
   sessions: number;
+  /** Minutes spent in the party mode (display only, never debt). */
+  party: number;
 }
 
 export interface Session {
@@ -102,9 +124,25 @@ export interface Session {
   minutes: number;
 }
 
+/** A deliberate window without overlays, limits or the night lock. */
+export interface PartySession {
+  startedAt: number;
+  endsAt: number;
+  /** Length of the party in minutes (120, 240 or 360). */
+  minutes: number;
+}
+
 export interface AppState {
   v: 2;
   settings: Settings;
   days: Record<string, DayRecord>;
   session: Session | null;
+  /** The running party, if there is one. */
+  party: PartySession | null;
+  /** Days on which a party was started, for the weekly limit. */
+  partyLog: string[];
+  /** Openings of watched apps per day, for the growing pause. */
+  opens: Record<string, number>;
+  /** Remembered best streak. */
+  streak: { best: number };
 }

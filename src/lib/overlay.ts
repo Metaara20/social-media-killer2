@@ -15,6 +15,8 @@ export type OverlayKind = "none" | "block" | "open" | "breath" | "hint";
 export type OverlayReason = "" | "locked" | "open" | "break" | "hint5" | "hint1";
 
 export interface OverlayInput {
+  /** Is a party running? Nothing is covered then, not even the lock. */
+  partyActive?: boolean;
   /** Is the app in front one of the watched apps? */
   inWatchedApp: boolean;
   /** Minutes left in that group, never below zero. */
@@ -49,6 +51,7 @@ export interface OverlayDecision {
 const NONE: OverlayDecision = { kind: "none", reason: "" };
 
 export function decideOverlay(input: OverlayInput): OverlayDecision {
+  if (input.partyActive) return NONE;
   if (!input.inWatchedApp) return NONE;
 
   // No time left: the lock screen replaces every pause.

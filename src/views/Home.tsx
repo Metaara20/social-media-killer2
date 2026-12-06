@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AccountCard } from "../components/AccountCard";
+import { PartyCard } from "../components/Party";
 import { accountView } from "../lib/accountView";
-import { balanceOf, dayKey, debtOf, recordBorrowed, todayOf, useApp } from "../lib/store";
+import { balanceOf, dayKey, debtOf, noteStreak, recordBorrowed, todayOf, useApp } from "../lib/store";
+import { computeStreak, streakLabel, streakNote, type StreakDay, type StreakResult } from "../lib/streak";
 import { dateShort } from "../lib/format";
 import { tapFeedback } from "../lib/haptics";
 import {
@@ -81,6 +83,45 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
 
   const blocked = measured ? (debug?.borrowed ?? 0) + 15 > settings.maxDebt : day.borrowed + 15 > settings.maxDebt;
 
+  // The streak comes from the guard on the phone. In the browser it is built
+  // from the days that really have a record, so a fresh install starts at 0.
+  const webStreak = useMemo(() => {
+    if (native) return null;
+    const keys = Object.keys(state.days).sort();
+    if (keys.length === 0) return computeStreak([], state.streak.best);
+    const [year, month, date] = keys[0].split("-").map(Number);
+    const cursor = new Date(year, (month ?? 1) - 1, date ?? 1);
+    const today = new Date();
+    const rows: StreakDay[] = [];
+    while (cursor <= today && rows.length < 120) {
+      const key = dayKey(cursor);
+      const record = state.days[key];
+      rows.push({
+        day: key,
+        used: record?.used ?? 0,
+        allowed: (record?.budget ?? settings.budget) + (record?.earned ?? 0),
+      });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return computeStreak(rows, state.streak.best);
+  }, [native, state.days, state.streak.best, settings.budget]);
+
+  // The guard stores the series up to yesterday and finalises it at
+  // midnight; today counts on top while it is still under the limit.
+  const nativeCount = debug ? (debug.goalMet ? debug.streak + 1 : 0) : 0;
+  const streak: StreakResult = measured
+    ? {
+        count: nativeCount,
+        best: Math.max(debug?.streakBest ?? 0, nativeCount, state.streak.best),
+        today: debug?.goalMet ?? false,
+        broke: !(debug?.goalMet ?? false) && (debug?.streak ?? 0) > 0,
+      }
+    : (webStreak ?? computeStreak([], state.streak.best));
+
+  useEffect(() => {
+    if (streak.best > state.streak.best) noteStreak(streak.best);
+  }, [streak.best, state.streak.best]);
+
   const borrow = async () => {
     if (blocked) return;
     tapFeedback(8);
@@ -103,6 +144,20 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
     <div className="view home-view">
       <AccountCard view={view} />
 
+      {settings.goalEnabled && (
+        <section className={`streak-card${streak.count > 0 ? " on" : ""}`} aria-label="Serie">
+          <span className="streak-flame" aria-hidden="true">
+            🔥
+          </span>
+          <div className="streak-text">
+            <b>{streakLabel(streak.count)}</b>
+            <small>{streak.count > 0 ? `Beste Serie: ${streak.best}` : streakNote(streak)}</small>
+          </div>
+        </section>
+      )}
+
+      {settings.goalEnabled && streak.broke && <p className="streak-note">{streakNote(streak)}</p>}
+
       <div className="home-actions">
         <button
           className="btn primary home-train"
@@ -117,6 +172,8 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
           {blocked ? "Schuldenlimit erreicht" : "⏳ 15 Min borgen"}
         </button>
       </div>
+
+      <PartyCard />
 
       {notice && <div className="banner">{notice}</div>}
       <p className="home-date">{dateShort(dayKey())}</p>

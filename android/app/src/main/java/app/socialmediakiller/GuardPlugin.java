@@ -143,6 +143,11 @@ public class GuardPlugin extends Plugin {
         Boolean schoolEnabled = call.getBoolean("schoolEnabled");
         Integer schoolStart = call.getInt("schoolStart");
         Integer schoolEnd = call.getInt("schoolEnd");
+        Integer pauseGrowMax = call.getInt("pauseGrowMax");
+        Boolean intentLimit = call.getBoolean("intentLimit");
+        String reason = call.getString("reason", "");
+        String vocab = call.getString("vocab", "[]");
+        Integer altBonus = call.getInt("altBonus");
 
         GuardService.saveConfig(
                 getContext(),
@@ -159,7 +164,12 @@ public class GuardPlugin extends Plugin {
                 quietEnd == null ? 7 : quietEnd,
                 schoolEnabled != null && schoolEnabled,
                 schoolStart == null ? 8 : schoolStart,
-                schoolEnd == null ? 14 : schoolEnd);
+                schoolEnd == null ? 14 : schoolEnd,
+                pauseGrowMax == null ? 45 : pauseGrowMax,
+                intentLimit == null || intentLimit,
+                reason,
+                vocab,
+                altBonus == null ? 2 : altBonus);
         call.resolve();
     }
 
@@ -195,6 +205,22 @@ public class GuardPlugin extends Plugin {
         call.resolve();
     }
 
+    /** A party: nothing is covered until the time is over. */
+    @PluginMethod
+    public void startParty(PluginCall call) {
+        Integer hours = call.getInt("hours");
+        GuardService.startParty(getContext(), hours == null ? 0 : hours);
+        JSObject result = new JSObject();
+        result.put("ok", hours != null && hours > 0);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void stopParty(PluginCall call) {
+        GuardService.stopParty(getContext());
+        call.resolve();
+    }
+
     /** What the guard currently sees, for the debug card in the app. */
     @PluginMethod
     public void debug(PluginCall call) {
@@ -227,9 +253,17 @@ public class GuardPlugin extends Plugin {
         call.resolve(result);
     }
 
-    private boolean lockImageExists() {
-        File file = new File(getContext().getFilesDir(), "lock.jpg");
+    private boolean imageExists(String name) {
+        File file = new File(getContext().getFilesDir(), name);
         return file.exists() && file.length() > 0;
+    }
+
+    private boolean lockImageExists() {
+        return imageExists("lock.jpg");
+    }
+
+    private boolean reasonImageExists() {
+        return imageExists("reason.jpg");
     }
 
     @PluginMethod
@@ -282,6 +316,10 @@ public class GuardPlugin extends Plugin {
      * instantly on the lock screen, big enough for any phone.
      */
     private boolean storeLockImage(Uri uri) {
+        return storeImage(uri, "lock.jpg");
+    }
+
+    private boolean storeImage(Uri uri, String imageName) {
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
@@ -309,7 +347,7 @@ public class GuardPlugin extends Plugin {
                         Math.max(1, Math.round(tall * scale)), true)
                     : source;
 
-            File target = new File(getContext().getFilesDir(), "lock.jpg");
+            File target = new File(getContext().getFilesDir(), imageName);
             try (FileOutputStream out = new FileOutputStream(target)) {
                 stored.compress(Bitmap.CompressFormat.JPEG, 88, out);
             }
@@ -323,5 +361,51 @@ public class GuardPlugin extends Plugin {
     @PluginMethod
     public void takeBorrowed(PluginCall call) {
         call.resolve(GuardService.takeBorrowed(getContext()));
+    }
+
+    /* --------------------------------------------------------- why picture */
+
+    @PluginMethod
+    public void reasonImage(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("custom", reasonImageExists());
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void pickReasonImage(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        startActivityForResult(call, intent, "reasonImagePicked");
+    }
+
+    @ActivityCallback
+    private void reasonImagePicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Uri uri = result.getData() == null ? null : result.getData().getData();
+        if (result.getResultCode() != Activity.RESULT_OK || uri == null) {
+            JSObject response = new JSObject();
+            response.put("custom", reasonImageExists());
+            call.resolve(response);
+            return;
+        }
+        if (!storeImage(uri, "reason.jpg")) {
+            call.reject("Bild konnte nicht gespeichert werden");
+            return;
+        }
+        GuardService.markDirty();
+        JSObject response = new JSObject();
+        response.put("custom", true);
+        call.resolve(response);
+    }
+
+    @PluginMethod
+    public void clearReasonImage(PluginCall call) {
+        File file = new File(getContext().getFilesDir(), "reason.jpg");
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+        GuardService.markDirty();
+        call.resolve();
     }
 }

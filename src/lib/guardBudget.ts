@@ -29,6 +29,8 @@ export interface BudgetInput {
   borrowedToday: number;
   /** Minutes borrowed yesterday that the ledger has not recorded yet. */
   debtCarry: number;
+  /** Free minutes from a party or a finished alternative; never debt. */
+  freeCredit?: number;
 }
 
 export interface BudgetRow {
@@ -70,7 +72,11 @@ function debtShares(debt: number, limits: number[], totalLimit: number): number[
 /** One row per group: how much it used and how much it may use today. */
 export function budgetRows(input: BudgetInput): BudgetRow[] {
   const pool =
-    whole(input.earned) + whole(input.carry) + whole(input.borrowedToday) - Math.max(0, whole(input.debtCarry));
+    whole(input.earned) +
+    whole(input.carry) +
+    whole(input.borrowedToday) +
+    whole(input.freeCredit ?? 0) -
+    Math.max(0, whole(input.debtCarry));
   const extra = Math.max(0, pool);
   const debt = Math.max(0, -pool);
 

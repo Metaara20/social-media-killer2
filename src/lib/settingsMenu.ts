@@ -24,7 +24,10 @@ export function groupsSummary(groups: AppGroup[]): string {
 
 export function pauseSummary(settings: Settings): string {
   const breath = settings.breakEvery === 0 ? "Atem aus" : `Atem alle ${settings.breakEvery} Min`;
-  return `${PAUSE_LABELS[settings.openPause]} · ${settings.pauseSeconds} Sek · ${breath}`;
+  const hold = settings.pauseGrow
+    ? `wächst bis ${settings.pauseGrowMax} Sek`
+    : `${settings.pauseSeconds} Sek`;
+  return `${PAUSE_LABELS[settings.openPause]} · ${hold} · ${breath}`;
 }
 
 export function trainingSummary(settings: Settings): string {
@@ -33,9 +36,18 @@ export function trainingSummary(settings: Settings): string {
 
 export function limitsSummary(settings: Settings): string {
   const quiet = settings.quietEnabled
-    ? `Ruhe ${hour(settings.quietStart)}–${hour(settings.quietEnd)}`
-    : "ohne Ruhezeit";
+    ? `Nacht ${hour(settings.quietStart)}–${hour(settings.quietEnd)}`
+    : "ohne Nachtsperre";
   return `bis ${settings.maxDebt} Min Schulden · ${quiet}`;
+}
+
+export function partySummary(settings: Settings): string {
+  return settings.partyMaxPerWeek > 0 ? `${settings.partyMaxPerWeek}× pro Woche` : "aus";
+}
+
+export function goalsSummary(settings: Settings): string {
+  const goal = settings.goalEnabled ? "Serie an" : "Serie aus";
+  return `Schnitt ${settings.baselineMinutes} Min/Tag · ${goal}`;
 }
 
 export function accountSummary(

@@ -16,6 +16,14 @@ export interface StatDay {
   earned: number;
   used: number;
   apps: StatApp[];
+  /** What the day allowed, when the guard knew it. */
+  allowed?: number;
+  /** Latest clock time a watched app was in front, e.g. "23:41". */
+  late?: string;
+  /** 1 when a watched app was used between midnight and five. */
+  night?: number;
+  /** Minutes spent in the party mode that day. */
+  party?: number;
 }
 
 export interface Totals {
@@ -65,4 +73,69 @@ export function compareWeeks(thisWeekUsed: number, lastWeekUsed: number, hasLast
   if (difference === 0) return "Diese Woche genauso viel wie letzte Woche";
   if (difference > 0) return `Diese Woche ${shortSpan(difference)} weniger als letzte Woche`;
   return `Diese Woche ${shortSpan(-difference)} mehr als letzte Woche`;
+}
+
+/** The latest time a watched app was in front, or "" when unknown. */
+export function latestTime(days: StatDay[]): string {
+  let latest = "";
+  for (const day of days) {
+    if (day.late && day.late > latest) latest = day.late;
+  }
+  return latest;
+}
+
+/** Nights with a watched app after midnight. */
+export function nightsAfterMidnight(days: StatDay[]): number {
+  return days.reduce((sum, day) => sum + (day.night ? 1 : 0), 0);
+}
+
+/** Minutes of party time in a set of days. */
+export function partyMinutes(days: StatDay[]): number {
+  return days.reduce((sum, day) => sum + Math.max(0, Math.round(day.party ?? 0)), 0);
+}
+
+export interface WeeklyReview {
+  /** Minutes saved against the baseline (negative = more than before). */
+  saved: number;
+  /** The one sentence, empty when there is no baseline. */
+  text: string;
+  /** How many episodes of the user's series the saved time equals. */
+  episodes: number;
+  /** Average minutes per day in the window. */
+  average: number;
+}
+
+/**
+ * "Diese Woche 6 Std. weniger als dein Schnitt (3 Std. 4 Min./Tag)". The
+ * baseline is what the day looked like before the app (184 minutes by
+ * default), `dayCount` is the window the minutes belong to.
+ */
+export function weeklyReview(
+  weekUsed: number,
+  dayCount: number,
+  baselineDaily: number,
+  episodeMinutes: number,
+): WeeklyReview {
+  const days = Math.max(1, Math.round(dayCount));
+  const baseline = Math.max(0, Math.round(baselineDaily));
+  const used = Math.max(0, Math.round(weekUsed));
+  const average = Math.round(used / days);
+  const saved = Math.round(baseline * days - used);
+  let text = "";
+  if (baseline > 0) {
+    if (saved > 0) {
+      text = `Diese Woche ${shortSpan(saved)} weniger als dein Schnitt (${shortSpan(baseline)}/Tag)`;
+    } else if (saved < 0) {
+      text = `Diese Woche ${shortSpan(-saved)} mehr als dein Schnitt (${shortSpan(baseline)}/Tag)`;
+    } else {
+      text = `Diese Woche genau dein Schnitt (${shortSpan(baseline)}/Tag)`;
+    }
+  }
+  const episode = Math.max(0, Math.round(episodeMinutes));
+  return {
+    saved,
+    text,
+    episodes: episode > 0 ? Math.floor(Math.max(0, saved) / episode) : 0,
+    average,
+  };
 }

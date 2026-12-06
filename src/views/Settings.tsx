@@ -11,12 +11,15 @@ import { ACTIVITIES, type ActivityId, type OpenPauseType, type PushupDepth } fro
 import { PUSHUP_DEPTHS } from "../lib/counting";
 import {
   clearLockImage,
+  clearReasonImage,
   guardStatus,
   hasCustomLockImage,
+  hasReasonImage,
   isNativeApp,
   openOverlaySettings,
   openUsageSettings,
   pickLockImage,
+  pickReasonImage,
   resetGuardAccount,
   startGuard,
   stopGuard,
@@ -28,7 +31,16 @@ import { DraftRange, Range } from "../components/Range";
 import { DangerAction, PendingBanner, PinGate } from "../components/Safety";
 import { hashPin, isValidPin, LIMIT_WAIT_SECONDS, sanitizePin } from "../lib/safety";
 import { useDelayedAction } from "../lib/useDelayed";
-import { accountSummary, groupsSummary, limitsSummary, pauseSummary, trainingSummary } from "../lib/settingsMenu";
+import {
+  accountSummary,
+  goalsSummary,
+  groupsSummary,
+  limitsSummary,
+  partySummary,
+  pauseSummary,
+  trainingSummary,
+} from "../lib/settingsMenu";
+import { INTENT_CHOICES, OPEN_WAIT_AFTER, OPEN_WAIT_SECONDS } from "../lib/pauses";
 import { tapFeedback } from "../lib/haptics";
 
 const APK_FALLBACK = "https://metaara20.github.io/social-media-killer2/social-media-killer.apk";
@@ -41,7 +53,7 @@ const PAUSE_TYPES: { id: OpenPauseType; label: string; hint: string }[] = [
   { id: "off", label: "Aus", hint: "Keine Pause beim Öffnen — nur die Atem-Pause beim Scrollen bleibt." },
 ];
 
-type SectionId = "apps" | "pauses" | "training" | "limits" | "account";
+type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "account";
 
 function HourSelect({
   label,
@@ -177,6 +189,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [gate, setGate] = useState<{ title: string; run: () => void } | null>(null);
   const [guard, setGuard] = useState<GuardStatus | null>(null);
   const [customImage, setCustomImage] = useState(false);
+  const [reasonImage, setReasonImage] = useState(false);
   const { settings } = state;
   const native = isNativeApp();
   const apkUrl = native ? APK_FALLBACK : new URL("social-media-killer.apk", document.baseURI).href;
@@ -200,6 +213,9 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
       });
       void hasCustomLockImage().then((custom) => {
         if (alive) setCustomImage(custom);
+      });
+      void hasReasonImage().then((custom) => {
+        if (alive) setReasonImage(custom);
       });
     };
     refresh();
@@ -239,7 +255,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     { id: "apps", label: "Apps & Limits", emoji: "📱", summary: groupsSummary(settings.groups) },
     { id: "pauses", label: "Pausen", emoji: "🌙", summary: pauseSummary(settings) },
     { id: "training", label: "Training", emoji: "💪", summary: trainingSummary(settings) },
-    { id: "limits", label: "Borgen & Ruhezeiten", emoji: "⏳", summary: limitsSummary(settings) },
+    { id: "limits", label: "Borgen & Nachtsperre", emoji: "⏳", summary: limitsSummary(settings) },
+    { id: "goals", label: "Ziele & Warum", emoji: "🎯", summary: goalsSummary(settings) },
     { id: "account", label: "Konto & Geräte", emoji: "🔐", summary: accountSummary(settings, guard, native) },
   ];
   const current = sections.find((item) => item.id === section);
@@ -322,15 +339,37 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   ))}
                 </div>
                 <p className="tiny">{pause.hint}</p>
-                <Range
-                  label="Dauer der Pause"
-                  value={settings.pauseSeconds}
-                  min={3}
-                  max={15}
-                  step={1}
-                  suffix="Sek"
-                  onChange={(pauseSeconds) => updateSettings({ pauseSeconds })}
+                <Toggle
+                  label="Mit jedem Öffnen länger"
+                  checked={settings.pauseGrow}
+                  onChange={(pauseGrow) => updateSettings({ pauseGrow })}
                 />
+                {settings.pauseGrow ? (
+                  <Range
+                    label="Längste Pause des Tages"
+                    value={settings.pauseGrowMax}
+                    min={15}
+                    max={90}
+                    step={5}
+                    suffix="Sek"
+                    onChange={(pauseGrowMax) => updateSettings({ pauseGrowMax })}
+                  />
+                ) : (
+                  <Range
+                    label="Dauer der Pause"
+                    value={settings.pauseSeconds}
+                    min={3}
+                    max={15}
+                    step={1}
+                    suffix="Sek"
+                    onChange={(pauseSeconds) => updateSettings({ pauseSeconds })}
+                  />
+                )}
+                <p className="tiny">
+                  {settings.pauseGrow
+                    ? `5 s, 10 s, 15 s … bis ${settings.pauseGrowMax} s – um Mitternacht beginnt es wieder bei 5 s. Ab dem ${OPEN_WAIT_AFTER}. Öffnen kommen ${OPEN_WAIT_SECONDS} s Wartezeit dazu, bevor „Weiter“ erscheint. „Doch nicht“ geht immer sofort.`
+                    : `Feste Dauer. Ab dem ${OPEN_WAIT_AFTER}. Öffnen kommen zusätzlich ${OPEN_WAIT_SECONDS} s Wartezeit.`}
+                </p>
                 <Range
                   label="Nicht erneut zeigen, wenn du innerhalb von"
                   value={settings.pauseSkipMinutes}
@@ -341,6 +380,29 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   onChange={(pauseSkipMinutes) => updateSettings({ pauseSkipMinutes })}
                 />
                 <p className="tiny">Bei 0 erscheint die Pause bei jedem Öffnen.</p>
+              </section>
+
+              <section className="card">
+                <Toggle
+                  label="Absicht mit Mini-Limit"
+                  checked={settings.intentLimit}
+                  onChange={(intentLimit) => updateSettings({ intentLimit })}
+                />
+                <p className="note">
+                  Bei der Absicht-Frage setzt die Antwort ein kleines Limit für diesen Besuch – auch wenn dein
+                  Tageslimit noch Zeit hätte. Danach kommt das Sperrbild.
+                </p>
+                <div className="chips">
+                  {INTENT_CHOICES.map((choice) => (
+                    <span className="chip static" key={choice.id}>
+                      {choice.label}
+                    </span>
+                  ))}
+                </div>
+                <p className="tiny">
+                  Die Frage erscheint, wenn oben „Absicht“ gewählt ist. „Langeweile“ zeigt stattdessen die Alternativen
+                  – nicht „Weiter“.
+                </p>
               </section>
 
               <section className="card">
@@ -454,9 +516,9 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               </section>
 
               <section className="card">
-                <span className="label">Ruhezeiten</span>
+                <span className="label">Nachtsperre</span>
                 <Toggle
-                  label="Nachts komplett gesperrt"
+                  label="Nachts gesperrt"
                   checked={settings.quietEnabled}
                   onChange={(quietEnabled) => updateSettings({ quietEnabled })}
                 />
@@ -489,7 +551,126 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                     onChange={(schoolEnd) => updateSettings({ schoolEnd })}
                   />
                 </div>
-                <p className="tiny">In diesen Fenstern hilft auch Borgen nicht. Trainieren geht trotzdem.</p>
+                <p className="tiny">
+                  Standard ist 23:00–07:00. In diesen Fenstern hilft auch Borgen nicht, und Training schaltet nichts
+                  frei – nur „Ruhe“ und dein Warum-Bild. Der Party-Modus pausiert die Nachtsperre für seine Zeit.
+                </p>
+              </section>
+            </>
+          )}
+
+          {section === "goals" && (
+            <>
+              <section className="card">
+                <span className="label">Dein Satz</span>
+                <p className="note">
+                  Er steht auf dem Sperrbild, in der Pause beim Öffnen und in der Nachtsperre – groß und ruhig.
+                </p>
+                <textarea
+                  className="reason-input"
+                  maxLength={120}
+                  rows={3}
+                  value={settings.reason}
+                  placeholder="Ich will mehr Zeit für …"
+                  aria-label="Dein Warum-Satz"
+                  onChange={(event) => updateSettings({ reason: event.target.value })}
+                />
+                {native && (
+                  <div className="row-gap">
+                    <button
+                      className="btn"
+                      onClick={() =>
+                        void pickReasonImage().then((custom) => {
+                          if (custom) setReasonImage(true);
+                        })
+                      }
+                    >
+                      Warum-Bild wählen
+                    </button>
+                    <button
+                      className="btn ghost"
+                      disabled={!reasonImage}
+                      onClick={() => void clearReasonImage().then(() => setReasonImage(false))}
+                    >
+                      Ohne Bild
+                    </button>
+                  </div>
+                )}
+                <p className="tiny">
+                  Das Bild wird verkleinert und bleibt auf diesem Gerät. Ohne eigenes Bild gilt dein Sperrbild.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Serie &amp; Tagesziel</span>
+                <Toggle
+                  label="Serie auf dem Home-Screen zeigen"
+                  checked={settings.goalEnabled}
+                  onChange={(goalEnabled) => updateSettings({ goalEnabled })}
+                />
+                <p className="tiny">
+                  Das Ziel ist jeden Tag dasselbe: unter deinem eigenen Limit bleiben. Die beste Serie wird gespeichert.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Wochenbilanz</span>
+                <Range
+                  label="Dein Schnitt vor der App"
+                  value={settings.baselineMinutes}
+                  min={60}
+                  max={360}
+                  step={1}
+                  suffix="Min/Tag"
+                  onChange={(baselineMinutes) => updateSettings({ baselineMinutes })}
+                />
+                <Range
+                  label="Eine Folge deiner Serie"
+                  value={settings.episodeMinutes}
+                  min={15}
+                  max={90}
+                  step={5}
+                  suffix="Min"
+                  onChange={(episodeMinutes) => updateSettings({ episodeMinutes })}
+                />
+                <p className="tiny">
+                  Daraus wird „Diese Woche 6 Std. weniger als dein Schnitt“ und „= 4 Folgen deiner Serie“.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Alternativen</span>
+                <p className="note">
+                  Fünf Wörter, die auf dem Sperrbild und bei „Langeweile“ zum Lernen angeboten werden – eine pro Zeile.
+                </p>
+                <textarea
+                  className="reason-input vocab-input"
+                  rows={5}
+                  value={settings.vocab.join("\n")}
+                  placeholder="danke\nbitte\nheute"
+                  aria-label="Vokabeln"
+                  onChange={(event) =>
+                    updateSettings({
+                      vocab: event.target.value
+                        .split("\n")
+                        .map((word) => word.trim())
+                        .filter(Boolean)
+                        .slice(0, 5),
+                    })
+                  }
+                />
+                <Range
+                  label="Gutschrift pro Alternative"
+                  value={settings.altBonus}
+                  min={0}
+                  max={5}
+                  step={1}
+                  suffix="Min"
+                  onChange={(altBonus) => updateSettings({ altBonus })}
+                />
+                <p className="tiny">
+                  Atmen gibt immer 0 Min. Die Gutschrift ist frei und wird nie zu Schulden; Training zahlt wie immer.
+                </p>
               </section>
             </>
           )}
@@ -497,6 +678,32 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           {section === "account" && (
             <>
               <PinSection saved={settings.pin} protect={protect} onChange={(pin) => updateSettings({ pin })} />
+
+              <section className="card">
+                <div className="row-between">
+                  <span className="label">Party-Modus</span>
+                  <span className="label dim">{partySummary(settings)}</span>
+                </div>
+                <p className="note">
+                  Die Party-Regel lässt sich nur hier ändern – mit PIN, wenn einer gesetzt ist. Feste Längen: 2, 4 oder 6
+                  Stunden.
+                </p>
+                <DraftRange
+                  label="Partys pro Woche"
+                  value={settings.partyMaxPerWeek}
+                  min={0}
+                  max={7}
+                  step={1}
+                  suffix="×"
+                  onCommit={(partyMaxPerWeek) =>
+                    protect(() => updateSettings({ partyMaxPerWeek }), "Party-Regel ändern")
+                  }
+                />
+                <p className="tiny">
+                  Die Party zählt nicht als Schulden und bricht die Serie nicht. Sie erscheint in der Statistik als
+                  Party-Zeit.
+                </p>
+              </section>
 
               <section className="card">
                 <span className="label">Android-Wächter</span>

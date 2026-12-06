@@ -44,6 +44,21 @@ describe("borrowing", () => {
     expect(rows[0].allowed).toBe(10);
   });
 
+  test("party minutes are credited back and never become debt", () => {
+    // Two hours of party, used 120 minutes on top of the 25-minute limit.
+    const rows = budgetRows({
+      groups: one(25, 145),
+      earned: 0,
+      carry: 0,
+      borrowedToday: 0,
+      debtCarry: 0,
+      freeCredit: 120,
+    });
+    expect(rows[0].allowed).toBe(145);
+    expect(rows[0].left).toBe(0);
+    expect(rows[0].allowed - rows[0].used).toBe(0);
+  });
+
   test("debt never makes the allowance negative", () => {
     const rows = budgetRows({
       groups: one(10),

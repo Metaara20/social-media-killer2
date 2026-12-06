@@ -3,7 +3,15 @@ import { daysAgo, emptyDay, useApp } from "../lib/store";
 import { dateShort, weekdayShort } from "../lib/format";
 import { ACTIVITIES } from "../lib/types";
 import { guardStats, isNativeApp, type GuardDayStat } from "../lib/guard";
-import { compareWeeks, dayTotals, shortSpan, type StatDay } from "../lib/stats";
+import {
+  dayTotals,
+  latestTime,
+  nightsAfterMidnight,
+  partyMinutes,
+  shortSpan,
+  weeklyReview,
+  type StatDay,
+} from "../lib/stats";
 
 function Tiles({ items }: { items: { value: string; label: string }[] }) {
   return (
@@ -66,7 +74,33 @@ function EmptyStats({ onTrain, web }: { onTrain?: () => void; web?: boolean }) {
   );
 }
 
+/** The one sentence plus the "= X Folgen" comparison. */
+function WeeklySentence({ used, settings }: { used: number; settings: { baselineMinutes: number; episodeMinutes: number } }) {
+  const review = weeklyReview(used, 7, settings.baselineMinutes, settings.episodeMinutes);
+  if (!review.text) return null;
+  return (
+    <div className="week-review">
+      <p className="week-sentence">{review.text}</p>
+      {review.episodes > 0 && (
+        <p className="week-compare">
+          = {review.episodes} {review.episodes === 1 ? "Folge" : "Folgen"} deiner Serie ({settings.episodeMinutes} Min)
+        </p>
+      )}
+    </div>
+  );
+}
+
+function PartyLine({ minutes }: { minutes: number }) {
+  if (minutes <= 0) return null;
+  return (
+    <p className="tiny party-line">
+      🎉 {shortSpan(minutes)} Party-Zeit diese Woche – zählt nicht als Schulden und bricht die Serie nicht.
+    </p>
+  );
+}
+
 function GuardStats({ onTrain }: { onTrain?: () => void }) {
+  const { settings } = useApp();
   const [days, setDays] = useState<GuardDayStat[] | null>(null);
   const keys = useMemo(() => Array.from({ length: 14 }, (_, index) => daysAgo(13 - index)), []);
 
@@ -89,18 +123,26 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
   const rows: StatDay[] = keys.map((key) => {
     const found = byDay.get(key);
     return found
-      ? { day: key, earned: found.earned, used: found.used, apps: found.apps }
+      ? {
+          day: key,
+          earned: found.earned,
+          used: found.used,
+          apps: found.apps,
+          allowed: found.allowed,
+          late: found.late,
+          night: found.night,
+          party: found.party,
+        }
       : { day: key, earned: 0, used: 0, apps: [] };
   });
   const thisWeek = rows.slice(7);
-  const lastWeek = rows.slice(0, 7);
   const today = rows[rows.length - 1];
   const todayTotals = dayTotals([today]);
   const weekTotals = dayTotals(thisWeek);
-  const lastTotals = dayTotals(lastWeek);
-  const comparison = compareWeeks(weekTotals.used, lastTotals.used, lastTotals.used + lastTotals.earned > 0);
-  const empty =
-    weekTotals.used + weekTotals.earned + weekTotals.opens + weekTotals.resisted === 0;
+  const partyWeek = partyMinutes(thisWeek);
+  const latest = latestTime(thisWeek);
+  const nights = nightsAfterMidnight(thisWeek);
+  const empty = weekTotals.used + weekTotals.earned + weekTotals.opens + weekTotals.resisted + partyWeek === 0;
 
   if (days === null) {
     return (
@@ -118,13 +160,15 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
       <Tiles
         items={[
           { value: `${todayTotals.opens}`, label: "Heute geöffnet" },
-          { value: `${todayTotals.resisted}`, label: "Doch nicht (widerstanden)" },
-          { value: `${todayTotals.saved} Min`, label: "Gesparte Zeit (geschätzt)" },
+          { value: `${todayTotals.resisted}`, label: "Doch nicht" },
+          { value: `${todayTotals.saved} Min`, label: "Gesparte Zeit" },
           { value: shortSpan(todayTotals.used), label: "Zeit in Social Media" },
+          { value: latest || "–", label: "Späteste Uhrzeit" },
+          { value: `${nights}`, label: "Nächte nach Mitternacht" },
         ]}
       />
 
-      {comparison && <p className="week-sentence">{comparison}</p>}
+      <WeeklySentence used={weekTotals.used} settings={settings} />
 
       <section className="card">
         <div className="row-between">
@@ -137,6 +181,7 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
         <p className="tiny">
           Diese Woche {shortSpan(weekTotals.used)} in Social Media · {shortSpan(weekTotals.earned)} verdient.
         </p>
+        <PartyLine minutes={partyWeek} />
       </section>
 
       <details className="card stat-days">
@@ -157,6 +202,8 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
               </div>
               <p className="tiny">
                 {totals.opens}× geöffnet · {totals.resisted}× doch nicht · ~{totals.saved} Min gespart
+                {day.party ? ` · ${day.party} Min Party` : ""}
+                {day.late ? ` · bis ${day.late}` : ""}
               </p>
             </div>
           );
@@ -169,18 +216,17 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
 function WebStats() {
   const state = useApp();
   const keys = useMemo(() => Array.from({ length: 7 }, (_, index) => daysAgo(6 - index)), []);
-  const prevKeys = useMemo(() => Array.from({ length: 7 }, (_, index) => daysAgo(13 - index)), []);
   const rows = keys.map((key) => state.days[key] ?? emptyDay(key, state.settings.budget));
-  const prevRows = prevKeys.map((key) => state.days[key] ?? emptyDay(key, state.settings.budget));
-  const week: StatDay[] = rows.map((day) => ({ day: day.date, earned: day.earned, used: day.used, apps: [] }));
-  const previous: StatDay[] = prevRows.map((day) => ({
+  const week: StatDay[] = rows.map((day) => ({
     day: day.date,
     earned: day.earned,
     used: day.used,
     apps: [],
+    allowed: day.budget + day.earned,
+    party: day.party,
   }));
   const weekTotals = dayTotals(week);
-  const lastTotals = dayTotals(previous);
+  const partyWeek = partyMinutes(week);
   const today = rows[rows.length - 1];
   const todayReps = ACTIVITIES.reduce((sum, activity) => sum + today.reps[activity.id], 0);
   const trained = rows.filter((day) => ACTIVITIES.some((activity) => day.reps[activity.id] > 0)).length;
@@ -188,8 +234,7 @@ function WebStats() {
     (sum, day) => sum + ACTIVITIES.reduce((inner, activity) => inner + day.reps[activity.id], 0),
     0,
   );
-  const comparison = compareWeeks(weekTotals.used, lastTotals.used, lastTotals.used + lastTotals.earned > 0);
-  const empty = weekTotals.used + weekTotals.earned + weekReps === 0;
+  const empty = weekTotals.used + weekTotals.earned + weekReps + partyWeek === 0;
 
   if (empty) return <EmptyStats web />;
 
@@ -197,14 +242,16 @@ function WebStats() {
     <>
       <Tiles
         items={[
-          { value: shortSpan(today.used), label: "Heute genutzt" },
-          { value: shortSpan(today.earned), label: "Heute verdient" },
-          { value: `${todayReps}`, label: "Wiederholungen heute" },
-          { value: `${trained}`, label: "Tage trainiert" },
+          { value: `${weekTotals.opens}`, label: "Öffnungen" },
+          { value: `${weekTotals.resisted}`, label: "Doch nicht" },
+          { value: `${weekTotals.saved} Min`, label: "Gesparte Zeit" },
+          { value: shortSpan(weekTotals.used), label: "Zeit in Social Media" },
+          { value: "–", label: "Späteste Uhrzeit" },
+          { value: "–", label: "Nächte nach Mitternacht" },
         ]}
       />
 
-      {comparison && <p className="week-sentence">{comparison}</p>}
+      <WeeklySentence used={weekTotals.used} settings={state.settings} />
 
       <section className="card">
         <div className="row-between">
@@ -214,12 +261,15 @@ function WebStats() {
           </span>
         </div>
         <WeekChart days={week} />
+        <PartyLine minutes={partyWeek} />
       </section>
 
       <section className="card">
         <div className="row-between">
-          <span className="label">Übungen diese Woche</span>
-          <span className="label dim">{weekReps} Wiederholungen</span>
+          <span className="label">Training</span>
+          <span className="label dim">
+            {trained} {trained === 1 ? "Tag" : "Tage"} · {todayReps} heute
+          </span>
         </div>
         {ACTIVITIES.map((activity) => {
           const reps = rows.reduce((sum, day) => sum + day.reps[activity.id], 0);
@@ -248,7 +298,7 @@ export function StatsView({ onTrain }: { onTrain?: () => void }) {
     <div className="view stats-view">
       <header className="page-head">
         <h1 className="page-title">Statistik</h1>
-        <p className="page-sub">Pro Tag und App: Öffnungen, Widerstand, Zeit.</p>
+        <p className="page-sub">Diese Woche, pro Tag und App: Öffnungen, Widerstand, Zeit.</p>
       </header>
       {isNativeApp() ? <GuardStats onTrain={onTrain} /> : <WebStats />}
     </div>

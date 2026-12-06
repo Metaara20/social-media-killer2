@@ -1,5 +1,15 @@
 import { useSyncExternalStore } from "react";
-import type { ActivityId, AppGroup, AppState, DayRecord, OpenPauseType, PushupDepth, Settings } from "./types";
+import { canStartParty, partyElapsedMinutes, partyEndsAt } from "./party";
+import type {
+  ActivityId,
+  AppGroup,
+  AppState,
+  DayRecord,
+  OpenPauseType,
+  PartySession,
+  PushupDepth,
+  Settings,
+} from "./types";
 
 const STORAGE_KEY = "social-media-killer/v2";
 
@@ -11,15 +21,25 @@ export const DEFAULT_SETTINGS: Settings = {
   pushupDepth: "easy",
   openPause: "breath",
   pauseSeconds: 5,
+  pauseGrow: true,
+  pauseGrowMax: 45,
   pauseSkipMinutes: 1,
-  quietEnabled: false,
-  quietStart: 22,
+  intentLimit: true,
+  quietEnabled: true,
+  quietStart: 23,
   quietEnd: 7,
   schoolEnabled: false,
   schoolStart: 8,
   schoolEnd: 14,
   manualCount: false,
   pin: "",
+  partyMaxPerWeek: 2,
+  reason: "",
+  vocab: ["danke", "bitte", "heute", "später", "ruhig"],
+  altBonus: 2,
+  baselineMinutes: 184,
+  episodeMinutes: 45,
+  goalEnabled: true,
   groups: [
     {
       id: "social",
@@ -34,7 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const emptyReps = (): Record<ActivityId, number> => ({ pushup: 0, squat: 0, pullup: 0 });
 
 export function emptyDay(date: string, budget: number): DayRecord {
-  return { date, budget, earned: 0, used: 0, borrowed: 0, reps: emptyReps(), sessions: 0 };
+  return { date, budget, earned: 0, used: 0, borrowed: 0, reps: emptyReps(), sessions: 0, party: 0 };
 }
 
 export function dayKey(d: Date = new Date()): string {
@@ -53,9 +73,18 @@ export function daysAgo(n: number): string {
 function defaultState(): AppState {
   return {
     v: 2,
-    settings: { ...DEFAULT_SETTINGS, perRep: { ...DEFAULT_SETTINGS.perRep } },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      perRep: { ...DEFAULT_SETTINGS.perRep },
+      vocab: [...DEFAULT_SETTINGS.vocab],
+      groups: DEFAULT_SETTINGS.groups.map((group) => ({ ...group, packages: [...group.packages] })),
+    },
     days: {},
     session: null,
+    party: null,
+    partyLog: [],
+    opens: {},
+    streak: { best: 0 },
   };
 }
 
@@ -107,8 +136,26 @@ function load(): AppState {
           pullup: clampNum(reps.pullup, 0, 0, 100000),
         },
         sessions: clampNum(value.sessions, 0, 0, 100000),
+        party: clampNum(value.party, 0, 0, 100000),
       };
     }
+    const partyLog = Array.isArray(parsed.partyLog)
+      ? parsed.partyLog.filter((day): day is string => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)).slice(-80)
+      : [];
+    const opens: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed.opens ?? {})) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+      opens[key] = clampNum(value, 0, 0, 10000);
+    }
+    const partyRaw = parsed.party;
+    const party: PartySession | null =
+      partyRaw && typeof partyRaw.endsAt === "number" && Number.isFinite(partyRaw.endsAt) && partyRaw.endsAt > 0
+        ? {
+            startedAt: clampNum(partyRaw.startedAt, Date.now(), 0, Number.MAX_SAFE_INTEGER),
+            endsAt: clampNum(partyRaw.endsAt, Date.now(), 0, Number.MAX_SAFE_INTEGER),
+            minutes: clampNum(partyRaw.minutes, 120, 60, 720),
+          }
+        : null;
     const settings = parsed.settings ?? base.settings;
     return {
       v: 2,
@@ -122,7 +169,10 @@ function load(): AppState {
             : base.settings.pushupDepth,
         openPause: PAUSE_TYPES.includes(settings.openPause) ? settings.openPause : base.settings.openPause,
         pauseSeconds: clampNum(settings.pauseSeconds, base.settings.pauseSeconds, 3, 15),
+        pauseGrow: settings.pauseGrow !== false,
+        pauseGrowMax: clampNum(settings.pauseGrowMax, base.settings.pauseGrowMax, 15, 90),
         pauseSkipMinutes: clampNum(settings.pauseSkipMinutes, base.settings.pauseSkipMinutes, 0, 60),
+        intentLimit: settings.intentLimit !== false,
         quietEnabled: settings.quietEnabled === true,
         quietStart: clampNum(settings.quietStart, base.settings.quietStart, 0, 23),
         quietEnd: clampNum(settings.quietEnd, base.settings.quietEnd, 0, 23),
@@ -132,6 +182,19 @@ function load(): AppState {
         manualCount: settings.manualCount === true,
         pin:
           typeof settings.pin === "string" && /^[0-9a-z]{1,12}$/.test(settings.pin) ? settings.pin : "",
+        partyMaxPerWeek: clampNum(settings.partyMaxPerWeek, base.settings.partyMaxPerWeek, 0, 7),
+        reason: typeof settings.reason === "string" ? settings.reason.slice(0, 120) : "",
+        vocab: Array.isArray(settings.vocab)
+          ? settings.vocab
+              .filter((word): word is string => typeof word === "string")
+              .map((word) => word.trim())
+              .filter(Boolean)
+              .slice(0, 5)
+          : [...base.settings.vocab],
+        altBonus: clampNum(settings.altBonus, base.settings.altBonus, 0, 5),
+        baselineMinutes: clampNum(settings.baselineMinutes, base.settings.baselineMinutes, 0, 720),
+        episodeMinutes: clampNum(settings.episodeMinutes, base.settings.episodeMinutes, 0, 180),
+        goalEnabled: settings.goalEnabled !== false,
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -148,6 +211,10 @@ function load(): AppState {
               minutes: clampNum(parsed.session.minutes, 1, 1, 1440),
             }
           : null,
+      party,
+      partyLog,
+      opens,
+      streak: { best: clampNum(parsed.streak?.best, 0, 0, 100000) },
     };
   } catch {
     return defaultState();
@@ -296,7 +363,10 @@ export interface SettingsPatch {
   pushupDepth?: PushupDepth;
   openPause?: OpenPauseType;
   pauseSeconds?: number;
+  pauseGrow?: boolean;
+  pauseGrowMax?: number;
   pauseSkipMinutes?: number;
+  intentLimit?: boolean;
   quietEnabled?: boolean;
   quietStart?: number;
   quietEnd?: number;
@@ -305,6 +375,13 @@ export interface SettingsPatch {
   schoolEnd?: number;
   manualCount?: boolean;
   pin?: string;
+  partyMaxPerWeek?: number;
+  reason?: string;
+  vocab?: string[];
+  altBonus?: number;
+  baselineMinutes?: number;
+  episodeMinutes?: number;
+  goalEnabled?: boolean;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }
@@ -367,6 +444,48 @@ export function markAccountReset(): void {
   } catch {
     // private mode: the reset simply runs again next start
   }
+}
+
+/* ---------------------------------------------------------------- party */
+
+export type PartyStart = "ok" | "limit" | "invalid";
+
+/** Reserve a party window. The guard gets it separately on the phone. */
+export function startParty(minutes: number): PartyStart {
+  const size = Math.round(minutes);
+  if (size !== 2 && size !== 4 && size !== 6) return "invalid";
+  const today = dayKey();
+  if (!canStartParty(state.partyLog, today, state.settings.partyMaxPerWeek)) return "limit";
+  const now = Date.now();
+  const next = withToday();
+  next.party = { startedAt: now, endsAt: partyEndsAt(now, size), minutes: size * 60 };
+  next.partyLog = [...next.partyLog, today].slice(-80);
+  commit(next);
+  return "ok";
+}
+
+/** End a party early or when its time is over; its minutes stay in the stats. */
+export function stopParty(now: number = Date.now()): void {
+  const party = state.party;
+  if (!party) return;
+  const next = withToday();
+  next.days[dayKey()].party += partyElapsedMinutes(party, now);
+  next.party = null;
+  commit(next);
+}
+
+/** One opening of a watched app, for the growing pause. */
+export function recordOpen(day: string = dayKey()): void {
+  const next = withToday();
+  next.opens[day] = Math.max(0, Math.round(next.opens[day] ?? 0)) + 1;
+  commit(next);
+}
+
+/** Remember the best series ever reached. */
+export function noteStreak(best: number): void {
+  const value = Math.max(0, Math.round(best));
+  if (value <= state.streak.best) return;
+  commit({ ...state, streak: { best: value } });
 }
 
 export function resetToday(): void {

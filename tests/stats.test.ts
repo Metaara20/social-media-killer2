@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { compareWeeks, dayTotals, savedMinutes, shortSpan, type StatApp, type StatDay } from "../src/lib/stats";
+import {
+  compareWeeks,
+  dayTotals,
+  latestTime,
+  nightsAfterMidnight,
+  partyMinutes,
+  savedMinutes,
+  shortSpan,
+  weeklyReview,
+  type StatApp,
+  type StatDay,
+} from "../src/lib/stats";
 
 const app = (patch: Partial<StatApp> = {}): StatApp => ({
   pkg: "com.zhiliaoapp.musically",
@@ -52,5 +63,42 @@ describe("statistics", () => {
 
   test("without an earlier week there is no sentence at all", () => {
     expect(compareWeeks(60, 0, false)).toBe("");
+  });
+});
+
+describe("the weekly review", () => {
+  test("it compares the week with the baseline and names episodes", () => {
+    // 70 minutes a day instead of 184: 798 minutes saved in seven days.
+    const review = weeklyReview(490, 7, 184, 45);
+    expect(review.saved).toBe(798);
+    expect(review.text).toBe("Diese Woche 13 h 18 Min weniger als dein Schnitt (3 h 4 Min/Tag)");
+    expect(review.episodes).toBe(17);
+    expect(review.average).toBe(70);
+  });
+
+  test("more than the baseline is said as plainly", () => {
+    const review = weeklyReview(2100, 7, 184, 45);
+    expect(review.saved).toBe(-812);
+    expect(review.text).toContain("mehr als dein Schnitt");
+    expect(review.episodes).toBe(0);
+  });
+
+  test("a zero baseline stays quiet instead of inventing one", () => {
+    expect(weeklyReview(100, 7, 0, 45).text).toBe("");
+  });
+
+  test("latest time and nights after midnight come from the days", () => {
+    const days = [
+      day({ day: "2026-12-01", late: "22:10", night: 0 }),
+      day({ day: "2026-12-02", late: "00:41", night: 1 }),
+      day({ day: "2026-12-03", late: "23:58", night: 1 }),
+    ];
+    expect(latestTime(days)).toBe("23:58");
+    expect(nightsAfterMidnight(days)).toBe(2);
+  });
+
+  test("party time is added without counting as normal use", () => {
+    expect(partyMinutes([day({ party: 30 }), day({ party: 15 })])).toBe(45);
+    expect(partyMinutes([day()])).toBe(0);
   });
 });

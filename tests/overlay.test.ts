@@ -51,6 +51,11 @@ describe("opening a watched app", () => {
   test("an unwatched app is never covered", () => {
     expect(decideOverlay(base({ inWatchedApp: false })).kind).toBe("none");
   });
+
+  test("a party covers nothing at all, not even with no time left", () => {
+    expect(decideOverlay(base({ partyActive: true, left: 0, freshEntry: true })).kind).toBe("none");
+    expect(decideOverlay(base({ partyActive: true, current: "block", left: 0 })).kind).toBe("none");
+  });
 });
 
 describe("while scrolling", () => {

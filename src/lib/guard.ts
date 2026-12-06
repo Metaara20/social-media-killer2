@@ -49,6 +49,14 @@ export interface GuardDebug {
   totalLeft: number;
   opens: number;
   pause: string;
+  /** Minutes left of a running party, 0 when none is running. */
+  partyMinutes: number;
+  /** Consecutive days under the limit, as the guard counted them. */
+  streak: number;
+  streakBest: number;
+  goalMet: boolean;
+  /** Openings of watched apps today. */
+  openCount: number;
 }
 
 /** One app on one day, straight from the guard's statistics. */
@@ -65,6 +73,13 @@ export interface GuardDayStat {
   earned: number;
   used: number;
   apps: GuardAppStat[];
+  allowed: number;
+  /** Latest clock time a watched app was in front. */
+  late: string;
+  /** 1 when a watched app was used between midnight and five. */
+  night: number;
+  /** Minutes of party time. */
+  party: number;
 }
 
 interface GuardApi {
@@ -86,6 +101,11 @@ interface GuardApi {
     schoolEnabled: boolean;
     schoolStart: number;
     schoolEnd: number;
+    pauseGrowMax: number;
+    intentLimit: boolean;
+    reason: string;
+    vocab: string;
+    altBonus: number;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -101,6 +121,11 @@ interface GuardApi {
   lockImage(): Promise<{ custom: boolean }>;
   pickLockImage(): Promise<{ custom: boolean }>;
   clearLockImage(): Promise<void>;
+  startParty(options: { hours: number }): Promise<{ ok: boolean }>;
+  stopParty(): Promise<void>;
+  reasonImage(): Promise<{ custom: boolean }>;
+  pickReasonImage(): Promise<{ custom: boolean }>;
+  clearReasonImage(): Promise<void>;
 }
 
 const Guard = registerPlugin<GuardApi>("Guard");
@@ -182,6 +207,11 @@ export async function configureGuard(settings: Settings, bonusMinutes: number): 
     schoolEnabled: settings.schoolEnabled,
     schoolStart: Math.round(settings.schoolStart),
     schoolEnd: Math.round(settings.schoolEnd),
+    pauseGrowMax: settings.pauseGrow ? Math.max(15, Math.round(settings.pauseGrowMax)) : 0,
+    intentLimit: settings.intentLimit,
+    reason: settings.reason.slice(0, 120),
+    vocab: JSON.stringify(settings.vocab.slice(0, 5)),
+    altBonus: Math.max(0, Math.round(settings.altBonus)),
   }).catch(() => undefined);
 }
 
@@ -217,6 +247,10 @@ export async function guardStats(): Promise<GuardDayStat[]> {
             used: num(app?.used),
           }))
         : [],
+      allowed: num(day?.allowed),
+      late: `${day?.late ?? ""}`,
+      night: num(day?.night),
+      party: num(day?.party),
     }));
   } catch {
     return [];
@@ -312,6 +346,11 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       totalLeft: num(raw.totalLeft),
       opens: num(raw.opens),
       pause: `${raw.pause ?? ""}`,
+      partyMinutes: num(raw.partyMinutes),
+      streak: num(raw.streak),
+      streakBest: num(raw.streakBest),
+      goalMet: Boolean(raw.goalMet),
+      openCount: num(raw.openCount),
     };
   } catch {
     return null;
@@ -357,4 +396,45 @@ export async function pickLockImage(): Promise<boolean> {
 export async function clearLockImage(): Promise<void> {
   if (!isNativeApp()) return;
   await Guard.clearLockImage().catch(() => undefined);
+}
+
+/** Start a party on the phone: no overlay, no lock, a neutral notification. */
+export async function startPartyMode(hours: number): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const result = await Guard.startParty({ hours: Math.max(1, Math.round(hours)) });
+    return Boolean(result?.ok);
+  } catch {
+    return false;
+  }
+}
+
+/** End a party early; the guard credits its minutes back. */
+export async function stopPartyMode(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.stopParty().catch(() => undefined);
+}
+
+/** Is there a picture for the why sentence? */
+export async function hasReasonImage(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    return Boolean((await Guard.reasonImage())?.custom);
+  } catch {
+    return false;
+  }
+}
+
+export async function pickReasonImage(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    return Boolean((await Guard.pickReasonImage())?.custom);
+  } catch {
+    return false;
+  }
+}
+
+export async function clearReasonImage(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.clearReasonImage().catch(() => undefined);
 }
