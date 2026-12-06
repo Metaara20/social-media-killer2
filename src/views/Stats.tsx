@@ -75,8 +75,16 @@ function EmptyStats({ onTrain, web }: { onTrain?: () => void; web?: boolean }) {
 }
 
 /** The one sentence plus the "= X Folgen" comparison. */
-function WeeklySentence({ used, settings }: { used: number; settings: { baselineMinutes: number; episodeMinutes: number } }) {
-  const review = weeklyReview(used, 7, settings.baselineMinutes, settings.episodeMinutes);
+function WeeklySentence({
+  used,
+  dayCount,
+  settings,
+}: {
+  used: number;
+  dayCount: number;
+  settings: { baselineMinutes: number; episodeMinutes: number };
+}) {
+  const review = weeklyReview(used, dayCount, settings.baselineMinutes, settings.episodeMinutes);
   if (!review.text) return null;
   return (
     <div className="week-review">
@@ -142,6 +150,14 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
   const partyWeek = partyMinutes(thisWeek);
   const latest = latestTime(thisWeek);
   const nights = nightsAfterMidnight(thisWeek);
+  // Only days that really happened: a fresh install must not look like a
+  // week of saved time against the old baseline.
+  const activeDays =
+    thisWeek.filter(
+      (day) =>
+        day.used + day.earned + (day.party ?? 0) > 0 ||
+        day.apps.some((app) => app.opens > 0 || app.resisted > 0),
+    ).length || 1;
   const empty = weekTotals.used + weekTotals.earned + weekTotals.opens + weekTotals.resisted + partyWeek === 0;
 
   if (days === null) {
@@ -168,7 +184,7 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
         ]}
       />
 
-      <WeeklySentence used={weekTotals.used} settings={settings} />
+      <WeeklySentence used={weekTotals.used} dayCount={activeDays} settings={settings} />
 
       <section className="card">
         <div className="row-between">
@@ -227,6 +243,7 @@ function WebStats() {
   }));
   const weekTotals = dayTotals(week);
   const partyWeek = partyMinutes(week);
+  const activeDays = week.filter((day) => day.used + day.earned + (day.party ?? 0) > 0).length || 1;
   const today = rows[rows.length - 1];
   const todayReps = ACTIVITIES.reduce((sum, activity) => sum + today.reps[activity.id], 0);
   const trained = rows.filter((day) => ACTIVITIES.some((activity) => day.reps[activity.id] > 0)).length;
@@ -251,7 +268,7 @@ function WebStats() {
         ]}
       />
 
-      <WeeklySentence used={weekTotals.used} settings={state.settings} />
+      <WeeklySentence used={weekTotals.used} dayCount={activeDays} settings={state.settings} />
 
       <section className="card">
         <div className="row-between">
