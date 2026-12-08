@@ -148,6 +148,8 @@ public class GuardPlugin extends Plugin {
         String reason = call.getString("reason", "");
         String vocab = call.getString("vocab", "[]");
         Integer altBonus = call.getInt("altBonus");
+        String learnVocab = call.getString("learnVocab", "[]");
+        Boolean learnVocabAlt = call.getBoolean("learnVocabAlt");
 
         GuardService.saveConfig(
                 getContext(),
@@ -169,7 +171,9 @@ public class GuardPlugin extends Plugin {
                 intentLimit == null || intentLimit,
                 reason,
                 vocab,
-                altBonus == null ? 2 : altBonus);
+                altBonus == null ? 2 : altBonus,
+                learnVocab,
+                learnVocabAlt != null && learnVocabAlt);
         call.resolve();
     }
 

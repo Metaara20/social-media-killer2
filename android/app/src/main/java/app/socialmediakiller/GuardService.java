@@ -59,6 +59,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -159,7 +160,7 @@ public class GuardService extends Service {
                                   boolean quietEnabled, int quietStart, int quietEnd,
                                   boolean schoolEnabled, int schoolStart, int schoolEnd,
                                   int pauseGrowMax, boolean intentLimit, String reason,
-                                  String vocab, int altBonus) {
+                                  String vocab, int altBonus, String learnVocab, boolean learnVocabAlt) {
         SharedPreferences store = prefs(context);
         // Also rolling over here: a config that arrives after midnight must
         // still remember yesterday's borrows before it replaces the numbers.
@@ -185,6 +186,8 @@ public class GuardService extends Service {
                 .putString("reason", reason == null ? "" : reason.substring(0, Math.min(120, reason.length())))
                 .putString("vocab", vocab == null ? "[]" : vocab)
                 .putInt("altBonus", Math.max(0, Math.min(5, altBonus)))
+                .putString("learnVocab", learnVocab == null ? "[]" : learnVocab)
+                .putBoolean("learnVocabAlt", learnVocabAlt)
                 .apply();
         // A rep that just paid the debt must clear the lock at once.
         overlayDirty = true;
@@ -327,9 +330,11 @@ public class GuardService extends Service {
         long now = System.currentTimeMillis();
         int usedNow = totalUsedToday(context);
         int delta = Math.max(0, usedNow - store.getInt("partyStartUsed", usedNow));
-        int credit = Math.max(0, store.getInt("freeCredit", 0)) + delta;
         long measured = start > 0 ? (Math.min(now, end > 0 ? end : now) - start) / 60_000L : 0;
         int minutes = (int) Math.max(0, Math.min(720, measured));
+        // Credit only usage that really happened while the party ran, capped
+        // at the party itself: scrolling after the party stays normal usage.
+        int credit = Math.max(0, store.getInt("freeCredit", 0)) + Math.min(delta, Math.max(0, minutes));
         recordParty(store, minutes);
         store.edit()
                 .putInt("freeCredit", credit)
@@ -342,10 +347,14 @@ public class GuardService extends Service {
     }
 
     private static void recordParty(SharedPreferences store, int minutes) {
+        recordParty(store, minutes, dayKey());
+    }
+
+    private static void recordParty(SharedPreferences store, int minutes, String day) {
         try {
             JSONObject all = statsAll(store);
-            JSONObject day = statsDay(all, dayKey());
-            day.put("party", Math.max(0, day.optInt("party", 0)) + Math.max(0, minutes));
+            JSONObject record = statsDay(all, day);
+            record.put("party", Math.max(0, record.optInt("party", 0)) + Math.max(0, minutes));
             store.edit().putString("stats", all.toString()).apply();
         } catch (Exception ignored) {
             // statistics are nice, the party still works
@@ -535,6 +544,15 @@ public class GuardService extends Service {
     private static String dayKey() {
         Calendar now = Calendar.getInstance();
         return dayKeyOf(now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH));
+    }
+
+    private static String previousDayKey() {
+        Calendar yesterday = Calendar.getInstance();
+        yesterday.add(Calendar.DAY_OF_MONTH, -1);
+        return dayKeyOf(
+                yesterday.get(Calendar.YEAR),
+                yesterday.get(Calendar.MONTH) + 1,
+                yesterday.get(Calendar.DAY_OF_MONTH));
     }
 
     private static String dayKeyOf(int year, int month, int day) {
@@ -786,6 +804,24 @@ public class GuardService extends Service {
         // means one more day, over it means a fresh start.
         int streak = store.getBoolean("streakUnder", false) ? store.getInt("streakCount", 0) + 1 : 0;
         int best = Math.max(store.getInt("streakBest", 0), streak);
+
+        // A party can cross midnight. Only the part before midnight belongs to
+        // yesterday's statistics; today starts a fresh party segment at 00:00
+        // and its own usage baseline, so normal scrolling is never credited.
+        long dayStart = startOfDay();
+        long partyStart = store.getLong("partyStart", 0);
+        long partyEnd = store.getLong("partyEnd", 0);
+        boolean partyContinues = partyStart > 0 && partyEnd > dayStart;
+        if (partyStart > 0 && partyEnd > 0) {
+            long segmentEnd = Math.min(dayStart, partyEnd);
+            if (segmentEnd > partyStart) {
+                recordParty(store, (int) Math.max(0, (segmentEnd - partyStart) / 60_000L), previousDayKey());
+            }
+        }
+        boolean partyWarned = partyContinues
+                && store.getBoolean("partyWarned", false)
+                && partyEnd - System.currentTimeMillis() <= 5 * 60_000L;
+
         store.edit()
                 .putString("day", today)
                 .putInt("debtCarry", borrowed)
@@ -795,7 +831,10 @@ public class GuardService extends Service {
                 .putInt("dayLeft", 0)
                 .putInt("freeCredit", 0)
                 .putInt("openCount", 0)
+                .putLong("partyStart", partyContinues ? dayStart : 0)
+                .putLong("partyEnd", partyContinues ? partyEnd : 0)
                 .putInt("partyStartUsed", 0)
+                .putBoolean("partyWarned", partyWarned)
                 .putInt("streakCount", streak)
                 .putInt("streakBest", best)
                 .putBoolean("streakUnder", true)
@@ -1379,6 +1418,13 @@ public class GuardService extends Service {
                 dbgOverlay = overlayKind;
                 return;
             }
+            // The intent question is its own step and comes at every fresh
+            // opening, whatever pause the settings picked.
+            if (prefs.getBoolean("intentLimit", true)) {
+                showIntentPause(group, left, foreground);
+                dbgOverlay = overlayKind;
+                return;
+            }
             pauseShownForEntry = true;
         }
 
@@ -1797,8 +1843,17 @@ public class GuardService extends Service {
         addOverlay(root, "alternative", group.id);
     }
 
-    /** Five words from the settings, with one button that really ends the visit. */
+    /**
+     * The vocabulary alternative. With the course on, three due Vietnamese
+     * items are asked here (tone-tolerant German meanings, one tap each); the
+     * credit stays exactly the existing altBonus. Otherwise the five free
+     * words from the settings are shown as before.
+     */
     private void showVocabOverlay(Group group) {
+        if (prefs.getBoolean("learnVocabAlt", false) && !learnVocabItems().isEmpty()) {
+            showLearnVocabStep(group, 0, 0);
+            return;
+        }
         removeOverlay();
 
         FrameLayout root = new FrameLayout(this);
@@ -1840,6 +1895,126 @@ public class GuardService extends Service {
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "alternative", group.id);
+    }
+
+    /** Due Vietnamese items, handed over by the app: {vi, deutsch}. */
+    private List<String[]> learnVocabItems() {
+        List<String[]> items = new ArrayList<>();
+        try {
+            JSONArray array = new JSONArray(prefs.getString("learnVocab", "[]"));
+            for (int index = 0; index < array.length() && items.size() < 3; index++) {
+                JSONObject row = array.optJSONObject(index);
+                if (row == null) continue;
+                String vi = row.optString("vi", "").trim();
+                String deutsch = row.optString("deutsch", "").trim();
+                if (!vi.isEmpty() && !deutsch.isEmpty()) items.add(new String[]{vi, deutsch});
+            }
+        } catch (Exception ignored) {
+            // fall through to the free words
+        }
+        return items;
+    }
+
+    /** One due word at a time, three German options, then the usual credit. */
+    private void showLearnVocabStep(Group group, int index, int correct) {
+        removeOverlay();
+        List<String[]> items = learnVocabItems();
+        if (items.isEmpty()) {
+            showVocabOverlay(group);
+            return;
+        }
+        int spot = Math.max(0, Math.min(index, items.size() - 1));
+        String[] item = items.get(spot);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Vietnamesisch · " + (spot + 1) + "/" + items.size(), 13,
+                Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Was heißt das?", 26, Color.WHITE, true));
+        TextView word = text(item[0], 32, Color.parseColor("#C8FA4B"), true);
+        word.setPadding(0, dp(14), 0, dp(18));
+        content.addView(word);
+
+        List<String> options = new ArrayList<>();
+        options.add(item[1]);
+        for (String[] other : items) {
+            if (!other[0].equals(item[0]) && !other[1].equals(item[1])) options.add(other[1]);
+        }
+        Collections.shuffle(options);
+
+        for (String option : options) {
+            Button choice = outlineButton(option, Color.parseColor("#F2F2F5"));
+            choice.setTextSize(16);
+            final boolean right = option.equals(item[1]);
+            final int nextCorrect = correct + (right ? 1 : 0);
+            choice.setOnClickListener(v -> {
+                if (!right) {
+                    Toast.makeText(this, "Richtig wäre: " + item[1], Toast.LENGTH_SHORT).show();
+                }
+                if (spot + 1 < items.size()) {
+                    showLearnVocabStep(group, spot + 1, nextCorrect);
+                } else {
+                    int bonus = Math.max(0, prefs.getInt("altBonus", 2));
+                    boolean all = nextCorrect >= items.size();
+                    if (all) {
+                        awardAlternative(bonus, "vocab", group);
+                    } else {
+                        showLearnVocabDone(group, bonus);
+                    }
+                }
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+            params.topMargin = dp(8);
+            content.addView(choice, params);
+        }
+
+        TextView back = text("Zurück", 14, Color.parseColor("#B9B9C2"), false);
+        back.setPadding(0, dp(16), 0, dp(6));
+        back.setOnClickListener(v -> showAlternativeOverlay(group));
+        content.addView(back, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "alternative", group.id);
+    }
+
+    /** Not every word was right: no credit, but a calm way out. */
+    private void showLearnVocabDone(Group group, int bonus) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Fast", 28, Color.WHITE, true));
+        content.addView(text("Die Wörter kommen morgen wieder. Gutschrift gibt es nur, wenn alle drei sitzen.",
+                14, Color.parseColor("#9A9AA4"), false));
+
+        Button done = button("Weiter ohne Gutschrift", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        done.setTextSize(17);
+        done.setOnClickListener(v -> awardAlternative(0, "vocab", group));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
+        params.topMargin = dp(22);
+        content.addView(done, params);
+
+        TextView retry = text("Noch einmal", 14, Color.parseColor("#B9B9C2"), false);
+        retry.setPadding(0, dp(16), 0, dp(6));
+        retry.setOnClickListener(v -> showLearnVocabStep(group, 0, 0));
+        content.addView(retry);
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         addOverlay(root, "alternative", group.id);
     }
 
@@ -2103,6 +2278,17 @@ public class GuardService extends Service {
         pauseVideoOnce();
 
         final String type = prefs.getString("openPause", "breath");
+        if ("intent".equals(type)) {
+            // Older settings used "intent" as a pause type. The question is
+            // now always asked separately, so it is just "no extra pause".
+            if (prefs.getBoolean("intentLimit", true)) {
+                showIntentPause(group, left, foreground);
+            } else {
+                lastPauseAt = System.currentTimeMillis();
+                pauseShownForEntry = true;
+            }
+            return;
+        }
         // The pause grows with every opening of the day; from the fifth
         // opening on, another full minute is added before "Weiter" works.
         final int growMax = Math.max(0, prefs.getInt("pauseGrowMax", 0));
@@ -2159,7 +2345,12 @@ public class GuardService extends Service {
             keep.setEnabled(true);
             keep.setAlpha(1f);
         };
-        keep.setOnClickListener(v -> dismiss.run());
+        final boolean askIntent = prefs.getBoolean("intentLimit", true);
+        final Runnable afterPause = () -> {
+            dismiss.run();
+            if (askIntent) showIntentPause(group, left, foreground);
+        };
+        keep.setOnClickListener(v -> afterPause.run());
         stop.setOnClickListener(v -> {
             dismiss.run();
             if (foreground != null) recordStat(foreground, labelOf(foreground), "resisted");
@@ -2392,10 +2583,170 @@ public class GuardService extends Service {
                 }
             }, hold * 1000L);
         }
-        // Twenty seconds without a tap: carry on, as before.
+        // Twenty seconds without a tap: carry on to the intent question, or
+        // straight back to the app when the question is switched off.
+        overlayHandler.postDelayed(() -> {
+            if (!"pause".equals(overlayKind)) return;
+            if (askIntent) {
+                dismiss.run();
+                showIntentPause(group, left, foreground);
+            } else {
+                removeOverlay();
+            }
+        }, (hold + wait + 20) * 1000L);
+    }
+
+    /**
+     * The intent question on its own. It is shown at every fresh opening when
+     * the mini limit is on, independent of the chosen opening pause; a chip
+     * sets the visit's own limit, "Langeweile" opens the alternatives.
+     */
+    private void showIntentPause(Group group, int left, String foreground) {
+        removeOverlay();
+        pauseVideoOnce();
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Warum öffnest du " + group.name + "?", 26, Color.WHITE, true));
+
+        final boolean withLimit = prefs.getBoolean("intentLimit", true);
+        final TextView keep = text("Weiter zu " + group.name, 14, Color.parseColor("#B9B9C2"), false);
+        final Runnable unlock = () -> {
+            keep.setEnabled(true);
+            keep.setAlpha(1f);
+        };
+        final Runnable dismiss = () -> {
+            removeOverlay();
+            lastPauseAt = System.currentTimeMillis();
+            pauseShownForEntry = true;
+        };
+        keep.setOnClickListener(v -> dismiss.run());
+
+        String[][] chips = new String[][]{
+                {"5 Min Pause", "5"},
+                {"Nachricht von Freund", "10"},
+                {"Etwas Bestimmtes", "15"},
+                {"Langeweile", "0"}};
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setGravity(Gravity.CENTER);
+        for (String[] chip : chips) {
+            TextView item = text(chip[0], 10, Color.parseColor("#0A0A0B"), true);
+            GradientDrawable pill = new GradientDrawable();
+            pill.setCornerRadius(dp(20));
+            pill.setColor(Color.parseColor("#EDEDF2"));
+            item.setBackground(pill);
+            item.setPadding(dp(10), dp(10), dp(10), dp(10));
+            LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            chipParams.rightMargin = dp(6);
+            item.setOnClickListener(v -> {
+                int minutes = Integer.parseInt(chip[1]);
+                if (minutes <= 0) {
+                    showAlternativeOverlay(group);
+                    return;
+                }
+                if (withLimit) {
+                    long chosenAt = System.currentTimeMillis();
+                    prefs.edit()
+                            .putLong("visitLimitUntil", chosenAt + minutes * 60_000L)
+                            .putString("visitGroup", group.id)
+                            .putInt("visitMinutes", minutes)
+                            .apply();
+                }
+                unlock.run();
+            });
+            chipRow.addView(item, chipParams);
+        }
+        LinearLayout.LayoutParams chipRowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        chipRowParams.topMargin = dp(18);
+        content.addView(chipRow, chipRowParams);
+
+        EditText own = new EditText(this);
+        own.setHint("Eigener Grund");
+        own.setHintTextColor(Color.parseColor("#6E6E78"));
+        own.setTextColor(Color.WHITE);
+        own.setTextSize(16);
+        own.setSingleLine(true);
+        own.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (s != null && s.toString().trim().length() > 2) unlock.run();
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+            }
+        });
+        LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ownParams.topMargin = dp(14);
+        content.addView(own, ownParams);
+
+        String why = prefs.getString("reason", "");
+        if (!why.isEmpty()) {
+            TextView quote = text("„" + why + "“", 15, Color.parseColor("#C8FA4B"), false);
+            quote.setPadding(0, dp(16), 0, 0);
+            content.addView(quote);
+        }
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setGravity(Gravity.BOTTOM);
+        footer.setPadding(dp(24), 0, dp(24), dp(30));
+
+        int opens = foreground == null ? 0 : opensToday(prefs, foreground);
+        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
+        int owed = debtLeft();
+        String accountLine = owed > 0
+                ? "Schulden: " + owed + " Min · " + repsLabel(repsFor(owed, rate))
+                : "Noch " + left + " Min übrig";
+        TextView meta = text(accountLine + " · heute " + opens + "x geöffnet", 13,
+                Color.parseColor("#9A9AA4"), false);
+        footer.addView(meta, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        Button stop = button("Doch nicht", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        stop.setTextSize(18);
+        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
+        stopParams.topMargin = dp(16);
+        footer.addView(stop, stopParams);
+
+        keep.setEnabled(false);
+        keep.setAlpha(0.35f);
+        keep.setPadding(0, dp(18), 0, dp(6));
+        footer.addView(keep, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        stop.setOnClickListener(v -> {
+            dismiss.run();
+            if (foreground != null) recordStat(foreground, labelOf(foreground), "resisted");
+            exitToHome(group);
+        });
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+        root.addView(footer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        addOverlay(root, "pause", group.id, true);
+        // Waiting it out carries on without a limit, as before.
         overlayHandler.postDelayed(() -> {
             if ("pause".equals(overlayKind)) removeOverlay();
-        }, (hold + wait + 20) * 1000L);
+        }, 20_000L);
     }
 
     /** The small lime pill near the bottom: five and one minute left. */

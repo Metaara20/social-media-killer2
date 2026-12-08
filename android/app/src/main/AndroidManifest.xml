@@ -56,11 +56,22 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- Optional pronunciation check: microphone for the speech recognizer. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Lets the app read the names of the apps it may watch (Android 11+). -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Speech recognition service (Android 11+ package visibility). -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <!-- TTS engine, so the Vietnamese voice can be found. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
 

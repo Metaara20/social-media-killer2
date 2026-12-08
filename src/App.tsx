@@ -3,8 +3,14 @@ import { HomeView } from "./views/Home";
 import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
+import { LearnView } from "./views/Learn";
+import { VI_ITEMS } from "./data/vi";
+import { buildDayPlan, dueVocabIds } from "./lib/learn";
+import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
 import { BreathBreak } from "./components/BreathBreak";
+import { FirstPinPrompt } from "./components/FirstPin";
 import {
+  dayKey,
   markAccountReset,
   needsAccountReset,
   resetAccount,
@@ -20,8 +26,9 @@ import {
   startGuard,
   takeOpenTab,
 } from "./lib/guard";
+import { markPinPromptSeen, pinPromptSeen, shouldOfferPin } from "./lib/safety";
 
-type Tab = "home" | "train" | "stats" | "settings";
+type Tab = "home" | "train" | "stats" | "settings" | "learn";
 
 interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -45,9 +52,27 @@ export default function App() {
   // Bumped when the app comes back to the front, so the guard gets a fresh
   // ledger even if the day changed while it was in the background.
   const [ledgerPing, setLedgerPing] = useState(0);
+  const [pinPrompt, setPinPrompt] = useState(false);
   const state = useApp();
   const native = isNativeApp();
   const earned = todayOf(state).earned;
+  const today = dayKey();
+  const learnDone = state.learn.days[today]?.done === true;
+  const learnVocab = state.settings.learnVocabAlt
+    ? dueVocabIds(VI_ITEMS, state.learn.items, today).flatMap((id) => {
+        const item = VI_ITEMS.find((entry) => entry.id === id);
+        return item ? [{ vi: item.vi, deutsch: item.deutsch }] : [];
+      })
+    : [];
+
+  // Once, on the very first start: recommend a PIN without blocking anything.
+  useEffect(() => {
+    if (state.settings.pin) {
+      markPinPromptSeen();
+      return;
+    }
+    if (shouldOfferPin(state.settings.pin, pinPromptSeen())) setPinPrompt(true);
+  }, []);
 
   useEffect(() => {
     const onPrompt = (event: Event) => {
@@ -89,6 +114,38 @@ export default function App() {
     };
   }, []);
 
+  // One reminder, refreshed on every start: today unless the day is done.
+  useEffect(() => {
+    if (!state.settings.learnEnabled) return;
+    const plan = buildDayPlan(VI_ITEMS, state.learn.items, today, state.settings.learnNewPerDay);
+    void scheduleLearnReminder({
+      hour: state.settings.learnReminderHour,
+      doneToday: learnDone,
+      newCount: Math.max(1, plan.fresh.length),
+      reviewCount: plan.reviews.length + plan.practice.length,
+    });
+  }, [
+    state.settings.learnEnabled,
+    state.settings.learnReminderHour,
+    state.settings.learnNewPerDay,
+    learnDone,
+    today,
+  ]);
+
+  // A tap on the study reminder lands on the learning view.
+  useEffect(() => {
+    let stop: (() => void) | null = null;
+    let cancelled = false;
+    void watchLearnTap(() => setTab("learn")).then((off) => {
+      if (cancelled) off();
+      else stop = off;
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
+
   // "Trainieren" on the lock screen opens the camera right away.
   useEffect(() => {
     if (!native) return;
@@ -119,7 +176,7 @@ export default function App() {
         resetAccount();
         markAccountReset();
       }
-      await configureGuard(state.settings, earned);
+      await configureGuard(state.settings, earned, learnVocab);
       if (cancelled) return;
       // Re-evaluate at once, so a rep that just paid the debt removes the lock
       // without waiting for the next two-second tick.
@@ -130,7 +187,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [native, state.settings, earned, ledgerPing]);
+  }, [native, state.settings, earned, ledgerPing, state.learn.items, state.settings.learnVocabAlt]);
 
   const install = async () => {
     if (!installEvent) return;
@@ -163,7 +220,11 @@ export default function App() {
               setTab("train");
               setCameraRequest((count) => count + 1);
             }}
+            onLearn={() => setTab("learn")}
           />
+        )}
+        {tab === "learn" && (
+          <LearnView onBack={() => setTab("home")} onOpenSettings={() => setTab("settings")} />
         )}
         {tab === "train" && (
           <TrainView autoStart={cameraRequest} onDone={() => setTab("home")} />
@@ -196,6 +257,8 @@ export default function App() {
           </button>
         ))}
       </nav>
+
+      {pinPrompt && <FirstPinPrompt onDone={() => setPinPrompt(false)} />}
 
       {/* The native guard owns the pause in the Android app; two overlays would double it. */}
       {!native && <BreathBreak />}

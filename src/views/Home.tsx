@@ -6,6 +6,8 @@ import { balanceOf, dayKey, debtOf, noteStreak, recordBorrowed, todayOf, useApp 
 import { computeStreak, streakLabel, streakNote, type StreakDay, type StreakResult } from "../lib/streak";
 import { dateShort } from "../lib/format";
 import { tapFeedback } from "../lib/haptics";
+import { VI_ITEMS } from "../data/vi";
+import { buildDayPlan } from "../lib/learn";
 import {
   borrowMinutes,
   guardDebug,
@@ -20,7 +22,15 @@ import {
  * numbers — it never adds up a second budget of its own. The ring carries the
  * only big number on the screen.
  */
-export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorrowed?: () => void }) {
+export function HomeView({
+  onTrain,
+  onBorrowed,
+  onLearn,
+}: {
+  onTrain: () => void;
+  onBorrowed?: () => void;
+  onLearn?: () => void;
+}) {
   const state = useApp();
   const day = todayOf(state);
   const native = isNativeApp();
@@ -45,6 +55,11 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
 
   const settings = state.settings;
   const rate = settings.perRep.pushup;
+  const learnPlan = useMemo(
+    () => buildDayPlan(VI_ITEMS, state.learn.items, dayKey(), settings.learnNewPerDay),
+    [state.learn.items, settings.learnNewPerDay],
+  );
+  const learnDone = state.learn.days[dayKey()]?.done === true;
   const groups = debug?.groups ?? [];
   const measured = native && debug !== null;
   const used = measured ? groups.reduce((sum, group) => sum + group.used, 0) : day.used;
@@ -174,6 +189,33 @@ export function HomeView({ onTrain, onBorrowed }: { onTrain: () => void; onBorro
       </div>
 
       <PartyCard />
+
+      {settings.learnEnabled && onLearn && (
+        <button
+          className="learn-card"
+          onClick={() => {
+            tapFeedback();
+            onLearn();
+          }}
+        >
+          <span className="learn-card-flag" aria-hidden="true">
+            🇻🇳
+          </span>
+          <span className="learn-card-text">
+            <b>Vietnamesisch</b>
+            <small>
+              {learnDone
+                ? "Heute erledigt"
+                : learnPlan.total > 0
+                  ? `${learnPlan.fresh.length} neue · ${learnPlan.reviews.length + learnPlan.practice.length} Wiederholungen · ≈ 5 Min`
+                  : "Morgen wieder"}
+            </small>
+          </span>
+          <span className="learn-card-go" aria-hidden="true">
+            ›
+          </span>
+        </button>
+      )}
 
       {notice && <div className="banner">{notice}</div>}
       <p className="home-date">{dateShort(dayKey())}</p>

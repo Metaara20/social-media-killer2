@@ -4,9 +4,11 @@ import {
   PARTY_WARN_MINUTES,
   canStartParty,
   partiesThisWeek,
+  partyCredit,
   partyElapsedMinutes,
   partyEndsAt,
   partyIsActive,
+  partyOverlapMinutes,
   partyRemainingMs,
   partyWarnDue,
   weekStart,
@@ -57,5 +59,21 @@ describe("party rules", () => {
     const party = { startedAt: 0, endsAt: 2 * 3_600_000, minutes: 120 };
     expect(partyElapsedMinutes(party, 30 * 60_000)).toBe(30);
     expect(partyElapsedMinutes(party, 3 * 3_600_000)).toBe(120);
+  });
+
+  test("a party across midnight is split at midnight", () => {
+    const start = 22 * 60 * 60_000 + 30 * 60_000; // 22:30
+    const end = start + 3 * 60 * 60_000; // 01:30
+    const midnight = 24 * 60 * 60_000;
+    expect(partyOverlapMinutes(start, end, start, midnight)).toBe(90);
+    expect(partyOverlapMinutes(start, end, midnight, end)).toBe(90);
+    expect(partyOverlapMinutes(start, end, 0, start)).toBe(0);
+  });
+
+  test("only the usage during the party is credited, never normal scrolling", () => {
+    expect(partyCredit(40, 90)).toBe(40);
+    expect(partyCredit(120, 90)).toBe(90);
+    expect(partyCredit(0, 90)).toBe(0);
+    expect(partyCredit(-5, 90)).toBe(0);
   });
 });

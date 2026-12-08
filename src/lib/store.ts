@@ -1,10 +1,14 @@
 import { useSyncExternalStore } from "react";
-import { canStartParty, partyElapsedMinutes, partyEndsAt } from "./party";
+import { canStartParty, dayKeyOf, partyEndsAt, partyOverlapMinutes } from "./party";
+import { LEARN_BOX_MAX, gradeItem, learnStreak } from "./learn";
 import type {
   ActivityId,
   AppGroup,
   AppState,
   DayRecord,
+  LearnDay,
+  LearnItemProgress,
+  LearnState,
   OpenPauseType,
   PartySession,
   PushupDepth,
@@ -40,6 +44,11 @@ export const DEFAULT_SETTINGS: Settings = {
   baselineMinutes: 184,
   episodeMinutes: 45,
   goalEnabled: true,
+  learnEnabled: true,
+  learnNewPerDay: 5,
+  learnReminderHour: 19,
+  learnTtsRate: 0.8,
+  learnVocabAlt: true,
   groups: [
     {
       id: "social",
@@ -85,13 +94,14 @@ function defaultState(): AppState {
     partyLog: [],
     opens: {},
     streak: { best: 0 },
+    learn: { items: {}, days: {}, best: 0 },
   };
 }
 
 const clampNum = (value: unknown, fallback: number, min: number, max: number): number =>
   typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
 
-const PAUSE_TYPES: OpenPauseType[] = ["off", "breath", "mirror", "intent", "task"];
+const PAUSE_TYPES: OpenPauseType[] = ["off", "breath", "mirror", "task"];
 
 /** Saved groups are trusted only as far as they make sense. */
 function loadGroups(raw: unknown, fallback: AppGroup[]): AppGroup[] {
@@ -113,13 +123,45 @@ function loadGroups(raw: unknown, fallback: AppGroup[]): AppGroup[] {
   return groups;
 }
 
-function load(): AppState {
+/** Old stores have no `learn` key at all; that simply starts at zero. */
+function loadLearn(raw: unknown): LearnState {
+  const learn: LearnState = { items: {}, days: {}, best: 0 };
+  if (!raw || typeof raw !== "object") return learn;
+  const value = raw as Partial<LearnState>;
+  const isDay = (day: unknown): day is string => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day);
+  for (const [id, row] of Object.entries(value.items ?? {})) {
+    if (!id || !row || typeof row !== "object") continue;
+    const entry = row as Partial<LearnItemProgress>;
+    learn.items[id] = {
+      box: clampNum(entry.box, 0, 0, LEARN_BOX_MAX),
+      nextDue: isDay(entry.nextDue) ? entry.nextDue : dayKey(),
+      seen: entry.seen === true,
+      correct: clampNum(entry.correct, 0, 0, 100000),
+      wrong: clampNum(entry.wrong, 0, 0, 100000),
+    };
+  }
+  for (const [day, row] of Object.entries(value.days ?? {})) {
+    if (!isDay(day) || !row || typeof row !== "object") continue;
+    const entry = row as Partial<LearnDay>;
+    learn.days[day] = {
+      done: entry.done === true,
+      correct: clampNum(entry.correct, 0, 0, 100000),
+      wrong: clampNum(entry.wrong, 0, 0, 100000),
+      fresh: clampNum(entry.fresh, 0, 0, 100),
+      total: clampNum(entry.total, 0, 0, 100),
+    };
+  }
+  learn.best = clampNum(value.best, 0, 0, 100000);
+  return learn;
+}
+
+/** Reads saved state; separate from `load` so old stores can be tested in bun. */
+export function parseState(raw: string | null): AppState {
+  const base = defaultState();
+  if (!raw) return base;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultState();
     const parsed = JSON.parse(raw) as Partial<AppState> | null;
-    if (!parsed || typeof parsed !== "object") return defaultState();
-    const base = defaultState();
+    if (!parsed || typeof parsed !== "object") return base;
     const days: Record<string, DayRecord> = {};
     for (const [key, value] of Object.entries(parsed.days ?? {})) {
       if (!value || typeof value !== "object") continue;
@@ -167,7 +209,14 @@ function load(): AppState {
           settings.pushupDepth === "normal" || settings.pushupDepth === "strict"
             ? settings.pushupDepth
             : base.settings.pushupDepth,
-        openPause: PAUSE_TYPES.includes(settings.openPause) ? settings.openPause : base.settings.openPause,
+        // "Absicht" used to be a pause type; the question now comes at every
+        // opening, so the old value means "no extra pause".
+        openPause:
+          settings.openPause === "intent"
+            ? "off"
+            : PAUSE_TYPES.includes(settings.openPause)
+              ? settings.openPause
+              : base.settings.openPause,
         pauseSeconds: clampNum(settings.pauseSeconds, base.settings.pauseSeconds, 3, 15),
         pauseGrow: settings.pauseGrow !== false,
         pauseGrowMax: clampNum(settings.pauseGrowMax, base.settings.pauseGrowMax, 15, 90),
@@ -195,6 +244,14 @@ function load(): AppState {
         baselineMinutes: clampNum(settings.baselineMinutes, base.settings.baselineMinutes, 0, 720),
         episodeMinutes: clampNum(settings.episodeMinutes, base.settings.episodeMinutes, 0, 180),
         goalEnabled: settings.goalEnabled !== false,
+        learnEnabled: settings.learnEnabled !== false,
+        learnNewPerDay: clampNum(settings.learnNewPerDay, base.settings.learnNewPerDay, 3, 10),
+        learnReminderHour: clampNum(settings.learnReminderHour, base.settings.learnReminderHour, 0, 23),
+        learnTtsRate: (() => {
+          const rate = typeof settings.learnTtsRate === "number" ? settings.learnTtsRate : base.settings.learnTtsRate;
+          return Math.min(1, Math.max(0.6, Number.isFinite(rate) ? rate : base.settings.learnTtsRate));
+        })(),
+        learnVocabAlt: settings.learnVocabAlt !== false,
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -215,7 +272,16 @@ function load(): AppState {
       partyLog,
       opens,
       streak: { best: clampNum(parsed.streak?.best, 0, 0, 100000) },
+      learn: loadLearn(parsed.learn),
     };
+  } catch {
+    return base;
+  }
+}
+
+function load(): AppState {
+  try {
+    return parseState(localStorage.getItem(STORAGE_KEY));
   } catch {
     return defaultState();
   }
@@ -382,6 +448,11 @@ export interface SettingsPatch {
   baselineMinutes?: number;
   episodeMinutes?: number;
   goalEnabled?: boolean;
+  learnEnabled?: boolean;
+  learnNewPerDay?: number;
+  learnReminderHour?: number;
+  learnTtsRate?: number;
+  learnVocabAlt?: boolean;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }
@@ -469,7 +540,17 @@ export function stopParty(now: number = Date.now()): void {
   const party = state.party;
   if (!party) return;
   const next = withToday();
-  next.days[dayKey()].party += partyElapsedMinutes(party, now);
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const midnightAt = midnight.getTime();
+  const before = partyOverlapMinutes(party.startedAt, party.endsAt, party.startedAt, midnightAt);
+  const after = partyOverlapMinutes(party.startedAt, party.endsAt, midnightAt, now);
+  if (before > 0) {
+    const previous = dayKeyOf(new Date(midnightAt - 1));
+    if (!next.days[previous]) next.days[previous] = emptyDay(previous, next.settings.budget);
+    next.days[previous].party += before;
+  }
+  next.days[dayKey()].party += after;
   next.party = null;
   commit(next);
 }
@@ -494,6 +575,39 @@ export function resetToday(): void {
   next.days[key] = emptyDay(key, next.settings.budget);
   next.session = null;
   commit(next);
+}
+
+/* ---------------------------------------------------------------- learn */
+
+/** One answer, booked immediately so nothing is lost when the app closes. */
+export function learnAnswer(itemId: string, correct: boolean, today: string = dayKey()): LearnItemProgress {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : dayKey();
+  const next: AppState = structuredClone(state);
+  const graded = gradeItem(next.learn.items[itemId], correct, day);
+  next.learn.items[itemId] = graded;
+  const record = next.learn.days[day] ?? { done: false, correct: 0, wrong: 0, fresh: 0, total: 0 };
+  record.correct = Math.max(0, Math.round(record.correct)) + (correct ? 1 : 0);
+  record.wrong = Math.max(0, Math.round(record.wrong)) + (correct ? 0 : 1);
+  next.learn.days[day] = record;
+  commit(next);
+  return graded;
+}
+
+/** Close the day once its plan is worked through, and remember the series. */
+export function noteLearnDay(day: string, summary: { fresh: number; total: number }): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  const next: AppState = structuredClone(state);
+  const record = next.learn.days[day] ?? { done: false, correct: 0, wrong: 0, fresh: 0, total: 0 };
+  record.done = true;
+  record.fresh = Math.max(0, Math.round(summary.fresh));
+  record.total = Math.max(0, Math.round(summary.total));
+  next.learn.days[day] = record;
+  next.learn.best = Math.max(next.learn.best, learnStreak(next.learn.days, day));
+  commit(next);
+}
+
+export function resetLearnProgress(): void {
+  commit({ ...state, learn: { items: {}, days: {}, best: 0 } });
 }
 
 export function eraseEverything(): void {

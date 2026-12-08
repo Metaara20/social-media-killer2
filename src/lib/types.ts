@@ -102,6 +102,45 @@ export interface Settings {
   episodeMinutes: number;
   /** Show the streak / goal on the home screen. */
   goalEnabled: boolean;
+  /** Vietnamese course: on by default. */
+  learnEnabled: boolean;
+  /** New items per day, 3–10. */
+  learnNewPerDay: number;
+  /** Hour of the daily reminder (0–23), default 19:00. */
+  learnReminderHour: number;
+  /** Speech speed for the Vietnamese voice, 0.6–1.0. */
+  learnTtsRate: number;
+  /** The lock-screen vocabulary alternative uses three due items. */
+  learnVocabAlt: boolean;
+}
+
+/** One Vietnamese item in the Leitner system. */
+export interface LearnItemProgress {
+  /** 0 = never seen, 1–5 = boxes. */
+  box: number;
+  /** Day the next review is due, YYYY-MM-DD. */
+  nextDue: string;
+  seen: boolean;
+  correct: number;
+  wrong: number;
+}
+
+/** What happened on one learning day. */
+export interface LearnDay {
+  /** The day's plan was worked through. */
+  done: boolean;
+  correct: number;
+  wrong: number;
+  /** New items that were part of the plan. */
+  fresh: number;
+  total: number;
+}
+
+export interface LearnState {
+  items: Record<string, LearnItemProgress>;
+  days: Record<string, LearnDay>;
+  /** Longest learning series ever reached. */
+  best: number;
 }
 
 export interface DayRecord {
@@ -145,4 +184,6 @@ export interface AppState {
   opens: Record<string, number>;
   /** Remembered best streak. */
   streak: { best: number };
+  /** Vietnamese course progress; independent of the screen-time account. */
+  learn: LearnState;
 }

@@ -73,6 +73,29 @@ export function partyElapsedMinutes(party: PartySession, now: number): number {
   return Math.max(0, Math.min(party.minutes, elapsed));
 }
 
+/**
+ * Minutes of a party that fall inside [from, to]. A party can cross midnight:
+ * the part before midnight belongs to yesterday's statistics, the rest to
+ * today, and only the part that really happened is credited.
+ */
+export function partyOverlapMinutes(startedAt: number, endsAt: number, from: number, to: number): number {
+  const start = Math.max(startedAt, from);
+  const end = Math.min(endsAt, to);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  return Math.max(0, Math.round((end - start) / 60_000));
+}
+
+/**
+ * What a party gives back: the watched usage that happened while it ran, and
+ * never more than the party itself. Normal scrolling after the party stays on
+ * the normal account.
+ */
+export function partyCredit(usedDuringParty: number, partyMinutes: number): number {
+  const used = Math.max(0, Math.round(usedDuringParty));
+  const booked = Math.max(0, Math.round(partyMinutes));
+  return Math.min(used, booked);
+}
+
 export function partyDurationLabel(minutes: number): string {
   return `${Math.round(minutes)} Std.`;
 }

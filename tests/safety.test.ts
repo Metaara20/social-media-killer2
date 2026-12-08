@@ -8,6 +8,7 @@ import {
   RESET_WAIT_SECONDS,
   sanitizePin,
   secondsLeft,
+  shouldOfferPin,
 } from "../src/lib/safety";
 
 describe("the small safety guards", () => {
@@ -54,5 +55,11 @@ describe("the small safety guards", () => {
   test("deleting waits ten seconds, limits wait thirty", () => {
     expect(RESET_WAIT_SECONDS).toBe(10);
     expect(LIMIT_WAIT_SECONDS).toBe(30);
+  });
+
+  test("the PIN is offered once, and never when one is already set", () => {
+    expect(shouldOfferPin("", false)).toBe(true);
+    expect(shouldOfferPin("", true)).toBe(false);
+    expect(shouldOfferPin(hashPin("1234"), false)).toBe(false);
   });
 });

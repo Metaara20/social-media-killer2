@@ -50,6 +50,11 @@ export function goalsSummary(settings: Settings): string {
   return `Schnitt ${settings.baselineMinutes} Min/Tag · ${goal}`;
 }
 
+export function learnSummary(settings: Settings): string {
+  if (!settings.learnEnabled) return "aus";
+  return `${settings.learnNewPerDay} neue/Tag · ${hour(settings.learnReminderHour)}:00`;
+}
+
 export function accountSummary(
   settings: Settings,
   guard: { running: boolean } | null,

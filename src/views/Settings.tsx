@@ -3,6 +3,7 @@ import {
   eraseEverything,
   markAccountReset,
   resetAccount,
+  resetLearnProgress,
   resetToday,
   updateSettings,
   useApp,
@@ -29,12 +30,19 @@ import { GuardApps } from "../components/GuardApps";
 import { GuardDebugCard } from "../components/GuardDebug";
 import { DraftRange, Range } from "../components/Range";
 import { DangerAction, PendingBanner, PinGate } from "../components/Safety";
-import { hashPin, isValidPin, LIMIT_WAIT_SECONDS, sanitizePin } from "../lib/safety";
+import {
+  hashPin,
+  isValidPin,
+  LIMIT_WAIT_SECONDS,
+  markPinPromptSeen,
+  sanitizePin,
+} from "../lib/safety";
 import { useDelayedAction } from "../lib/useDelayed";
 import {
   accountSummary,
   goalsSummary,
   groupsSummary,
+  learnSummary,
   limitsSummary,
   partySummary,
   pauseSummary,
@@ -46,14 +54,13 @@ import { tapFeedback } from "../lib/haptics";
 const APK_FALLBACK = "https://metaara20.github.io/social-media-killer2/social-media-killer.apk";
 
 const PAUSE_TYPES: { id: OpenPauseType; label: string; hint: string }[] = [
-  { id: "breath", label: "Atmen", hint: "Ein Kreis atmet mit dir. Danach entscheidest du." },
-  { id: "mirror", label: "Spiegel", hint: "Die Frontkamera zeigt kurz dein Gesicht." },
-  { id: "intent", label: "Absicht", hint: "Eine kurze Frage, wofür du die App öffnest." },
-  { id: "task", label: "Aufgabe", hint: "Eine kleine Rechenaufgabe vor dem Scrollen." },
-  { id: "off", label: "Aus", hint: "Keine Pause beim Öffnen — nur die Atem-Pause beim Scrollen bleibt." },
+  { id: "breath", label: "Atmen", hint: "Ein Kreis atmet mit dir. Danach kommt die Absichtsfrage." },
+  { id: "mirror", label: "Spiegel", hint: "Die Frontkamera zeigt kurz dein Gesicht. Danach kommt die Absichtsfrage." },
+  { id: "task", label: "Aufgabe", hint: "Eine kleine Rechenaufgabe vor dem Scrollen. Danach kommt die Absichtsfrage." },
+  { id: "off", label: "Aus", hint: "Keine Extra-Pause. Die Absichtsfrage kommt trotzdem bei jedem Öffnen." },
 ];
 
-type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "account";
+type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "learn" | "account";
 
 function HourSelect({
   label,
@@ -116,6 +123,7 @@ function PinSection({
       return;
     }
     onChange(hashPin(value));
+    markPinPromptSeen();
     setValue("");
     setChanging(false);
     setError("");
@@ -257,6 +265,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     { id: "training", label: "Training", emoji: "💪", summary: trainingSummary(settings) },
     { id: "limits", label: "Borgen & Nachtsperre", emoji: "⏳", summary: limitsSummary(settings) },
     { id: "goals", label: "Ziele & Warum", emoji: "🎯", summary: goalsSummary(settings) },
+    { id: "learn", label: "Lernen", emoji: "🇻🇳", summary: learnSummary(settings) },
     { id: "account", label: "Konto & Geräte", emoji: "🔐", summary: accountSummary(settings, guard, native) },
   ];
   const current = sections.find((item) => item.id === section);
@@ -384,13 +393,14 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
 
               <section className="card">
                 <Toggle
-                  label="Absicht mit Mini-Limit"
+                  label="Absichtsfrage & Mini-Limit"
                   checked={settings.intentLimit}
                   onChange={(intentLimit) => updateSettings({ intentLimit })}
                 />
                 <p className="note">
-                  Bei der Absicht-Frage setzt die Antwort ein kleines Limit für diesen Besuch – auch wenn dein
-                  Tageslimit noch Zeit hätte. Danach kommt das Sperrbild.
+                  Die Frage kommt bei jedem Öffnen einer überwachten App – unabhängig davon, welche Pause oben gewählt
+                  ist. Die Antwort setzt ein kleines Limit für diesen Besuch, auch wenn dein Tageslimit noch Zeit hätte.
+                  Danach kommt das Sperrbild.
                 </p>
                 <div className="chips">
                   {INTENT_CHOICES.map((choice) => (
@@ -400,8 +410,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   ))}
                 </div>
                 <p className="tiny">
-                  Die Frage erscheint, wenn oben „Absicht“ gewählt ist. „Langeweile“ zeigt stattdessen die Alternativen
-                  – nicht „Weiter“.
+                  „Langeweile“ zeigt stattdessen die Alternativen – nicht „Weiter“. Ausschalten hier entfernt die Frage
+                  ganz.
                 </p>
               </section>
 
@@ -671,6 +681,87 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 <p className="tiny">
                   Atmen gibt immer 0 Min. Die Gutschrift ist frei und wird nie zu Schulden; Training zahlt wie immer.
                 </p>
+              </section>
+            </>
+          )}
+
+          {section === "learn" && (
+            <>
+              <section className="card">
+                <Toggle
+                  label="Vietnamesisch-Kurs"
+                  checked={settings.learnEnabled}
+                  onChange={(learnEnabled) => updateSettings({ learnEnabled })}
+                />
+                <p className="note">
+                  Kurze Einheiten für den Alltag: Wörter und Sätze hören, lesen, wiederholen. Der Lernbereich liegt auf
+                  der Startseite und ändert nichts am Zeitkonto.
+                </p>
+                <Range
+                  label="Neue Wörter pro Tag"
+                  value={settings.learnNewPerDay}
+                  min={3}
+                  max={10}
+                  step={1}
+                  suffix="Wörter"
+                  onChange={(learnNewPerDay) => updateSettings({ learnNewPerDay })}
+                />
+                <p className="tiny">
+                  Dazu kommen bis zu zehn fällige Wiederholungen, höchstens 15 Aufgaben pro Tag.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Erinnerung</span>
+                <HourSelect
+                  label="Täglich um"
+                  value={settings.learnReminderHour}
+                  onChange={(learnReminderHour) => updateSettings({ learnReminderHour })}
+                />
+                <p className="tiny">
+                  Leiser Kanal „Lernen“, ohne Ton. Android 13 fragt beim ersten Einschalten nach der Erlaubnis. Ist das
+                  Tagespensum schon geschafft, bleibt die heutige Erinnerung aus. Genau zur Minute muss sie nicht
+                  kommen.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Aussprache</span>
+                <Range
+                  label="Sprechtempo"
+                  value={settings.learnTtsRate}
+                  min={0.6}
+                  max={1}
+                  step={0.05}
+                  suffix="×"
+                  onChange={(learnTtsRate) =>
+                    updateSettings({ learnTtsRate: Math.round(learnTtsRate * 100) / 100 })
+                  }
+                />
+                <p className="tiny">
+                  Gesprochen wird mit der vietnamesischen Stimme des Geräts. Fehlt sie, zeigt der Lernbereich, wo sich
+                  die Stimme in Android nachinstallieren lässt.
+                </p>
+                <Toggle
+                  label="Drei fällige Vokabeln auf dem Sperrbild"
+                  checked={settings.learnVocabAlt}
+                  onChange={(learnVocabAlt) => updateSettings({ learnVocabAlt })}
+                />
+                <p className="tiny">
+                  Statt der fünf freien Wörter zeigt die Alternative bei „Langeweile“ drei fällige Vietnamesisch-Wörter.
+                  Die Gutschrift bleibt die bestehende Alternative ({settings.altBonus} Min).
+                </p>
+              </section>
+
+              <section className="card danger-card">
+                <span className="label">Fortschritt</span>
+                <p className="note">Löscht Boxen, fällige Tage und die Lern-Serie. Am Zeitkonto ändert das nichts.</p>
+                <DangerAction
+                  label="Lernfortschritt zurücksetzen"
+                  question="Willst du wirklich alle Lernboxen und die Serie löschen?"
+                  confirm="Ja, Fortschritt löschen"
+                  onConfirm={() => resetLearnProgress()}
+                />
               </section>
             </>
           )}

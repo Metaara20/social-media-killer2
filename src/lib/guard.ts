@@ -106,6 +106,8 @@ interface GuardApi {
     reason: string;
     vocab: string;
     altBonus: number;
+    learnVocab: string;
+    learnVocabAlt: boolean;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -184,7 +186,11 @@ export async function listGuardApps(): Promise<GuardApp[]> {
  * earned minutes, yesterday's carry and today's borrows, subtracts debt and
  * used time, and the web UI only displays what it reports.
  */
-export async function configureGuard(settings: Settings, bonusMinutes: number): Promise<void> {
+export async function configureGuard(
+  settings: Settings,
+  bonusMinutes: number,
+  learnVocab: { vi: string; deutsch: string }[] = [],
+): Promise<void> {
   if (!isNativeApp()) return;
   const payload = settings.groups.map((group) => ({
     id: group.id,
@@ -212,6 +218,8 @@ export async function configureGuard(settings: Settings, bonusMinutes: number): 
     reason: settings.reason.slice(0, 120),
     vocab: JSON.stringify(settings.vocab.slice(0, 5)),
     altBonus: Math.max(0, Math.round(settings.altBonus)),
+    learnVocab: JSON.stringify(settings.learnVocabAlt ? learnVocab.slice(0, 3) : []),
+    learnVocabAlt: settings.learnVocabAlt,
   }).catch(() => undefined);
 }
 

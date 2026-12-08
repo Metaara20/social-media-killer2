@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   PARTY_DURATIONS,
   PARTY_WAIT_SECONDS,
@@ -105,14 +106,20 @@ export function PartyCard() {
 
   const wait = until ? secondsLeft(until, now) : 0;
 
+  const close = () => {
+    setOpen(false);
+    setUntil(0);
+  };
+
   return (
     <div className="party-block">
       <button
         className="party-btn"
         aria-expanded={open}
+        aria-haspopup="dialog"
         onClick={() => {
           tapFeedback();
-          setOpen((value) => !value);
+          setOpen(true);
           setUntil(0);
           setNotice("");
         }}
@@ -120,56 +127,70 @@ export function PartyCard() {
         🎉 Party
       </button>
 
-      {open && (
-        <section className="card party-card">
-          <div className="row-between">
-            <span className="label">Party-Modus</span>
-            <span className="label dim">
-              {usedThisWeek} von {max} diese Woche
-            </span>
-          </div>
-          <p className="note">
-            Für eine feste Zeit gilt keine Sperre: kein Overlay, keine Pause, keine Nachtsperre. Danach ist alles wie
-            vorher.
-          </p>
-
-          <div className="chips">
-            {PARTY_DURATIONS.map((hours) => (
-              <button
-                key={hours}
-                className={`chip ${choice === hours ? "active" : ""}`}
-                disabled={!allowed || wait > 0}
-                onClick={() => {
-                  tapFeedback(8);
-                  setChoice(hours);
-                  setNotice("");
-                  setUntil(Date.now() + PARTY_WAIT_SECONDS * 1000);
-                }}
-              >
-                {hours} Std.
-              </button>
-            ))}
-          </div>
-
-          {wait > 0 ? (
-            <>
-              <p className="party-wait" aria-live="polite">
-                Startet in {wait} Sekunden …
+      {open &&
+        createPortal(
+          <div className="sheet-backdrop" role="presentation" onClick={close}>
+            <section
+              className="card party-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Party-Modus"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <span className="sheet-grab" aria-hidden="true" />
+              <div className="row-between">
+                <span className="label">Party-Modus</span>
+                <span className="label dim">
+                  {usedThisWeek} von {max} diese Woche
+                </span>
+              </div>
+              <p className="note">
+                Für eine feste Zeit gilt keine Sperre: kein Overlay, keine Pause, keine Nachtsperre. Danach ist alles
+                wie vorher.
               </p>
-              <button className="btn ghost" onClick={() => setUntil(0)}>
-                Abbrechen
+
+              <div className="chips">
+                {PARTY_DURATIONS.map((hours) => (
+                  <button
+                    key={hours}
+                    className={`chip ${choice === hours ? "active" : ""}`}
+                    disabled={!allowed || wait > 0}
+                    onClick={() => {
+                      tapFeedback(8);
+                      setChoice(hours);
+                      setNotice("");
+                      setUntil(Date.now() + PARTY_WAIT_SECONDS * 1000);
+                    }}
+                  >
+                    {hours} Std.
+                  </button>
+                ))}
+              </div>
+
+              {wait > 0 ? (
+                <>
+                  <p className="party-wait" aria-live="polite">
+                    Startet in {wait} Sekunden …
+                  </p>
+                  <button className="btn ghost" onClick={() => setUntil(0)}>
+                    Abbrechen
+                  </button>
+                </>
+              ) : (
+                <p className="tiny">
+                  {allowed
+                    ? `${PARTY_WAIT_SECONDS} Sekunden Wartezeit, dann startet die Party.`
+                    : "Für diese Woche sind keine Partys mehr übrig. Die Regel steht in den Einstellungen."}
+                </p>
+              )}
+              {notice && <p className="gate-error">{notice}</p>}
+              <button className="btn ghost party-sheet-cancel" onClick={close}>
+                Schließen
               </button>
-            </>
-          ) : (
-            <p className="tiny">
-              {allowed
-                ? `${PARTY_WAIT_SECONDS} Sekunden Wartezeit, dann startet die Party.`
-                : "Für diese Woche sind keine Partys mehr übrig. Die Regel steht in den Einstellungen."}
-            </p>
-          )}
-          {notice && <p className="gate-error">{notice}</p>}
-        </section>
-      )}
+            </section>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

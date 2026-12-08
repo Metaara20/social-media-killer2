@@ -43,3 +43,26 @@ export function needsWait(next: number, previous: number): boolean {
 export function secondsLeft(until: number, now: number): number {
   return Math.max(0, Math.ceil((until - now) / 1000));
 }
+
+const PIN_PROMPT_KEY = "smk.pinPrompt.v1";
+
+/** Offer the PIN once, and only while none is set. */
+export function shouldOfferPin(pin: string, seen: boolean): boolean {
+  return !pin && !seen;
+}
+
+export function pinPromptSeen(): boolean {
+  try {
+    return typeof localStorage === "undefined" || localStorage.getItem(PIN_PROMPT_KEY) === "done";
+  } catch {
+    return true;
+  }
+}
+
+export function markPinPromptSeen(): void {
+  try {
+    localStorage.setItem(PIN_PROMPT_KEY, "done");
+  } catch {
+    // private mode: the question simply comes back next start
+  }
+}
