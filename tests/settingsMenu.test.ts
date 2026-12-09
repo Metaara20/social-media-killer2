@@ -21,10 +21,10 @@ describe("settings summaries", () => {
     expect(groupsSummary([])).toBe("0 Gruppen · 0 Min");
   });
 
-  test("pauses name the type, the growing pause and the breath interval", () => {
-    expect(pauseSummary(settings)).toBe("Atmen · wächst bis 45 Sek · Atem alle 10 Min");
-    expect(pauseSummary({ ...settings, breakEvery: 0 })).toBe("Atmen · wächst bis 45 Sek · Atem aus");
-    expect(pauseSummary({ ...settings, pauseGrow: false })).toContain("5 Sek");
+  test("pauses name the type, the range and the breath interval", () => {
+    expect(pauseSummary(settings)).toBe("Atmen · 10–60 Sek · Atem alle 10 Min");
+    expect(pauseSummary({ ...settings, breakEvery: 0 })).toBe("Atmen · 10–60 Sek · Atem aus");
+    expect(pauseSummary({ ...settings, pauseBaseSeconds: 15 })).toContain("15–60 Sek");
   });
 
   test("training names the push-up rate and the depth", () => {
@@ -32,7 +32,8 @@ describe("settings summaries", () => {
   });
 
   test("limits name the debt cap and the night lock", () => {
-    expect(limitsSummary(settings)).toBe("bis 90 Min Schulden · Nacht 23–07");
+    expect(limitsSummary(settings)).toBe("bis 90 Min Schulden · Nacht 23:00–07:00");
+    expect(limitsSummary({ ...settings, quietEndMinute: 30 })).toBe("bis 90 Min Schulden · Nacht 23:00–07:30");
     expect(limitsSummary({ ...settings, quietEnabled: false })).toBe("bis 90 Min Schulden · ohne Nachtsperre");
   });
 

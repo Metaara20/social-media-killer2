@@ -125,6 +125,26 @@ export function GuardDebugCard() {
             <span>Öffnungs-Pause</span>
             <b>{PAUSES[data.pause] ?? (data.pause || "—")}</b>
           </div>
+          <div className="debug-row">
+            <span>Pausen-Stufe</span>
+            <b>{data.breathStage}</b>
+          </div>
+          <div className="debug-row">
+            <span>Nächste Pause</span>
+            <b>{data.breathNextSeconds} s</b>
+          </div>
+          <div className="debug-row">
+            <span>Letzte Nutzung</span>
+            <b>{data.breathLastEnd ? new Date(data.breathLastEnd).toLocaleTimeString() : "—"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Gesperrtes Fenster</span>
+            <b>{data.window === "quiet" ? "Schlafenszeit" : data.window === "school" ? "Schulzeit" : "offen"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Vokabel-Antworten warten</span>
+            <b>{data.learnQueued}</b>
+          </div>
         </div>
 
         {mismatch && (

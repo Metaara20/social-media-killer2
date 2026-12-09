@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { decideOverlay, inQuietWindow, lockedWindow, type OverlayInput } from "../src/lib/overlay";
+import {
+  decideOverlay,
+  inQuietWindow,
+  inWindow,
+  lockedWindow,
+  minutesOfDay,
+  type OverlayInput,
+} from "../src/lib/overlay";
 
 const base = (patch: Partial<OverlayInput> = {}): OverlayInput => ({
   inWatchedApp: true,
@@ -42,6 +49,23 @@ describe("opening a watched app", () => {
 
   test("an answer already on screen is not rebuilt every tick", () => {
     expect(decideOverlay(base({ current: "open", freshEntry: false })).kind).toBe("none");
+  });
+
+  test("the vocabulary card stays until it is finished, even with no time left", () => {
+    // The service checks the open answer screen before the empty account, so
+    // the lock comes on the next tick, after the card is answered.
+    for (const current of ["alternative", "pause"] as const) {
+      expect(decideOverlay(base({ current, freshEntry: false, left: 0 })).kind).toBe("none");
+      expect(decideOverlay(base({ current, freshEntry: false, left: 10, msSinceBreak: 60 * 60_000 })).kind).toBe(
+        "none",
+      );
+      expect(decideOverlay(base({ current: "none", freshEntry: false, left: 0 })).kind).toBe("block");
+    }
+  });
+
+  test("the night window interrupts even an alternative", () => {
+    expect(decideOverlay(base({ current: "alternative", window: "quiet" })).kind).toBe("block");
+    expect(decideOverlay(base({ current: "pause", window: "school" })).kind).toBe("block");
   });
 
   test("the pause can be switched off", () => {
@@ -89,6 +113,49 @@ describe("while scrolling", () => {
 });
 
 describe("quiet hours", () => {
+  test("the window is compared in minutes, over midnight too", () => {
+    const night = (hour: number, minute = 0) =>
+      inWindow(minutesOfDay(23), minutesOfDay(7), minutesOfDay(hour, minute));
+    expect(night(22, 59)).toBe(false);
+    expect(night(23, 0)).toBe(true);
+    expect(night(0, 9)).toBe(true);
+    expect(night(6, 59)).toBe(true);
+    expect(night(7, 0)).toBe(false);
+  });
+
+  test("a window inside one day can be half an hour long", () => {
+    const noon = (hour: number, minute = 0) =>
+      inWindow(minutesOfDay(22), minutesOfDay(22, 30), minutesOfDay(hour, minute));
+    expect(noon(21, 59)).toBe(false);
+    expect(noon(22, 0)).toBe(true);
+    expect(noon(22, 29)).toBe(true);
+    expect(noon(22, 30)).toBe(false);
+  });
+
+  test("0 to 6 contains midnight but not six", () => {
+    const early = (hour: number, minute = 0) =>
+      inWindow(minutesOfDay(0), minutesOfDay(6), minutesOfDay(hour, minute));
+    expect(early(0, 0)).toBe(true);
+    expect(early(5, 59)).toBe(true);
+    expect(early(6, 0)).toBe(false);
+    expect(early(23, 0)).toBe(false);
+  });
+
+  test("the settings window uses the minutes too", () => {
+    const settings = {
+      quietEnabled: true,
+      quietStart: 22,
+      quietStartMinute: 0,
+      quietEnd: 22,
+      quietEndMinute: 30,
+      schoolEnabled: false,
+      schoolStart: 8,
+      schoolEnd: 14,
+    };
+    expect(lockedWindow(new Date(2026, 11, 9, 22, 29), settings)).toBe("quiet");
+    expect(lockedWindow(new Date(2026, 11, 9, 22, 30), settings)).toBe("");
+  });
+
   test("a window over midnight wraps", () => {
     expect(inQuietWindow(23, 22, 7)).toBe(true);
     expect(inQuietWindow(2, 22, 7)).toBe(true);

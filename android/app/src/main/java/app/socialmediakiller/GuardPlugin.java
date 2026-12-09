@@ -135,20 +135,29 @@ public class GuardPlugin extends Plugin {
         Integer maxDebt = call.getInt("maxDebt");
         Integer pushupRate = call.getInt("pushupRate");
         String openPause = call.getString("openPause", "breath");
-        Integer pauseSeconds = call.getInt("pauseSeconds");
+        Integer pauseOpenSeconds = call.getInt("pauseOpenSeconds");
+        Integer pauseBaseSeconds = call.getInt("pauseBaseSeconds");
+        Integer pauseStepSeconds = call.getInt("pauseStepSeconds");
+        Integer pauseMaxSeconds = call.getInt("pauseMaxSeconds");
+        Integer pauseResetMinutes = call.getInt("pauseResetMinutes");
         Integer pauseSkipMinutes = call.getInt("pauseSkipMinutes");
         Boolean quietEnabled = call.getBoolean("quietEnabled");
         Integer quietStart = call.getInt("quietStart");
+        Integer quietStartMinute = call.getInt("quietStartMinute");
         Integer quietEnd = call.getInt("quietEnd");
+        Integer quietEndMinute = call.getInt("quietEndMinute");
         Boolean schoolEnabled = call.getBoolean("schoolEnabled");
         Integer schoolStart = call.getInt("schoolStart");
+        Integer schoolStartMinute = call.getInt("schoolStartMinute");
         Integer schoolEnd = call.getInt("schoolEnd");
-        Integer pauseGrowMax = call.getInt("pauseGrowMax");
+        Integer schoolEndMinute = call.getInt("schoolEndMinute");
         Boolean intentLimit = call.getBoolean("intentLimit");
         String reason = call.getString("reason", "");
         String vocab = call.getString("vocab", "[]");
         Integer altBonus = call.getInt("altBonus");
         String learnVocab = call.getString("learnVocab", "[]");
+        String learnOptions = call.getString("learnOptions", "[]");
+        Integer learnTtsRate = call.getInt("learnTtsRate");
         Boolean learnVocabAlt = call.getBoolean("learnVocabAlt");
 
         GuardService.saveConfig(
@@ -159,20 +168,29 @@ public class GuardPlugin extends Plugin {
                 maxDebt == null ? 90 : maxDebt,
                 pushupRate == null ? 5 : pushupRate,
                 openPause,
-                pauseSeconds == null ? 5 : pauseSeconds,
-                pauseSkipMinutes == null ? 1 : pauseSkipMinutes,
+                pauseOpenSeconds == null ? 5 : pauseOpenSeconds,
+                pauseBaseSeconds == null ? 10 : pauseBaseSeconds,
+                pauseStepSeconds == null ? 5 : pauseStepSeconds,
+                pauseMaxSeconds == null ? 60 : pauseMaxSeconds,
+                pauseResetMinutes == null ? 60 : pauseResetMinutes,
+                pauseSkipMinutes == null ? 5 : pauseSkipMinutes,
                 quietEnabled != null && quietEnabled,
-                quietStart == null ? 22 : quietStart,
+                quietStart == null ? 23 : quietStart,
+                quietStartMinute == null ? 0 : quietStartMinute,
                 quietEnd == null ? 7 : quietEnd,
+                quietEndMinute == null ? 0 : quietEndMinute,
                 schoolEnabled != null && schoolEnabled,
                 schoolStart == null ? 8 : schoolStart,
+                schoolStartMinute == null ? 0 : schoolStartMinute,
                 schoolEnd == null ? 14 : schoolEnd,
-                pauseGrowMax == null ? 45 : pauseGrowMax,
+                schoolEndMinute == null ? 0 : schoolEndMinute,
                 intentLimit == null || intentLimit,
                 reason,
                 vocab,
                 altBonus == null ? 2 : altBonus,
                 learnVocab,
+                learnOptions,
+                learnTtsRate == null ? 80 : learnTtsRate,
                 learnVocabAlt != null && learnVocabAlt);
         call.resolve();
     }
@@ -365,6 +383,12 @@ public class GuardPlugin extends Plugin {
     @PluginMethod
     public void takeBorrowed(PluginCall call) {
         call.resolve(GuardService.takeBorrowed(getContext()));
+    }
+
+    /** Vocabulary answers given on the lock screen, handed over once. */
+    @PluginMethod
+    public void takeLearnAnswers(PluginCall call) {
+        call.resolve(GuardService.takeLearnAnswers(getContext()));
     }
 
     /* --------------------------------------------------------- why picture */

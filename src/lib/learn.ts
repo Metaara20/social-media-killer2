@@ -198,6 +198,49 @@ export function dueVocabIds<T extends { id: string }>(
   return result;
 }
 
+/**
+ * What the lock screen's vocabulary card needs: three due items to ask and a
+ * pool of German meanings for the fourth, wrong choices. The pool never
+ * repeats a meaning the person has to pick.
+ */
+export interface VocabAlternative {
+  due: { id: string; vi: string; deutsch: string }[];
+  /** German meanings for the wrong answers, never one of the correct ones. */
+  options: string[];
+}
+
+export function vocabAlternative(
+  items: (QuizItem & { id: string })[],
+  progress: Record<string, LearnItemProgress>,
+  today: string,
+  count = LEARN_VOCAB_ITEMS,
+  poolSize = 10,
+): VocabAlternative {
+  const dueIdsChosen = dueVocabIds(items, progress, today, count);
+  const due = dueIdsChosen.flatMap((id) => {
+    const item = items.find((entry) => entry.id === id);
+    return item ? [{ id: item.id, vi: item.vi, deutsch: item.deutsch }] : [];
+  });
+  const taken = new Set(due.map((item) => item.deutsch));
+  const chosen = new Set(due.map((item) => item.id));
+  const options: string[] = [];
+  // First the words that are already in the course but not due today, so the
+  // wrong choices stay on the same level as the question.
+  const ordered = [...items].sort((a, b) => {
+    const left = progress[a.id]?.seen ? 0 : 1;
+    const right = progress[b.id]?.seen ? 0 : 1;
+    return left === right ? a.id.localeCompare(b.id) : left - right;
+  });
+  for (const item of ordered) {
+    if (chosen.has(item.id)) continue;
+    if (taken.has(item.deutsch)) continue;
+    taken.add(item.deutsch);
+    options.push(item.deutsch);
+    if (options.length >= Math.max(0, Math.round(poolSize))) break;
+  }
+  return { due, options };
+}
+
 /* ------------------------------------------------------------------ quiz */
 
 export type QuizKind = "vi-de" | "de-vi" | "listen" | "gap" | "speak";

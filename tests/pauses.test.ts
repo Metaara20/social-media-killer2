@@ -1,46 +1,129 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BREATH_CYCLE_SECONDS,
+  BREATH_EXHALE_SECONDS,
+  BREATH_INHALE_SECONDS,
+  BREATH_SETTINGS_DEFAULT,
   INTENT_CHOICES,
-  OPEN_WAIT_AFTER,
-  OPEN_WAIT_SECONDS,
-  SCROLL_BREATH_MINUTES,
-  SCROLL_BREATH_SECONDS,
-  SCROLL_COOLDOWN_MINUTES,
-  SCROLL_HINT_MINUTES,
-  growingPause,
+  afterClose,
+  afterContinue,
+  breathDuration,
+  breathLabel,
+  breathPhase,
   intentExpired,
   intentMinutes,
-  openHoldSeconds,
-  scrollStage,
-  waitAfterOpenings,
+  nextBreath,
+  type BreathSettings,
+  type BreathState,
 } from "../src/lib/pauses";
 
-describe("the growing opening pause", () => {
-  test("it grows in five-second steps up to 45", () => {
-    expect(growingPause(1)).toBe(5);
-    expect(growingPause(2)).toBe(10);
-    expect(growingPause(3)).toBe(15);
-    expect(growingPause(9)).toBe(45);
-    expect(growingPause(20)).toBe(45);
+const minutes = (value: number): number => value * 60_000;
+const settings: BreathSettings = { ...BREATH_SETTINGS_DEFAULT };
+const fresh: BreathState = { stage: 0, lastEnd: 0, lastDay: "" };
+const at = new Date(2026, 11, 9, 14, 0).getTime();
+
+const plan = (patch: Partial<Parameters<typeof nextBreath>[0]> = {}) =>
+  nextBreath({ kind: "breath", now: at, today: "2026-12-09", state: fresh, settings, ...patch });
+
+describe("the pause stage", () => {
+  test("the first pause is ten seconds, then fifteen, twenty …", () => {
+    expect(plan().seconds).toBe(10);
+    expect(plan({ state: { stage: 1, lastEnd: at - minutes(5), lastDay: "2026-12-09" } }).seconds).toBe(15);
+    expect(plan({ state: { stage: 2, lastEnd: at - minutes(5), lastDay: "2026-12-09" } }).seconds).toBe(20);
+    expect(plan({ state: { stage: 4, lastEnd: at - minutes(5), lastDay: "2026-12-09" } }).seconds).toBe(30);
   });
 
-  test("the cap is configurable", () => {
-    expect(growingPause(9, 5, 30)).toBe(30);
-    expect(growingPause(2, 5, 30)).toBe(10);
+  test("the cap holds, whatever the stage says", () => {
+    expect(plan({ state: { stage: 50, lastEnd: at - minutes(5), lastDay: "2026-12-09" } }).seconds).toBe(60);
+    expect(plan({ settings: { ...settings, maxSeconds: 25 }, state: { stage: 9, lastEnd: 0, lastDay: "" } }).seconds).toBe(
+      25,
+    );
   });
 
-  test("from the fifth opening on, another minute of waiting", () => {
-    expect(OPEN_WAIT_AFTER).toBe(5);
-    expect(OPEN_WAIT_SECONDS).toBe(60);
-    expect(waitAfterOpenings(4)).toBe(0);
-    expect(waitAfterOpenings(5)).toBe(60);
-    expect(waitAfterOpenings(9)).toBe(60);
+  test("durations are seconds, never milliseconds", () => {
+    const value = plan().seconds;
+    expect(value).toBeLessThan(600);
+    expect(Number.isInteger(value)).toBe(true);
   });
 
-  test("switched off, the configured pause stays as it is", () => {
-    expect(openHoldSeconds(8, 5, false, 45)).toBe(5);
-    expect(openHoldSeconds(8, 5, true, 45)).toBe(40);
-    expect(openHoldSeconds(1, 5, true, 45)).toBe(5);
+  test("the opening pause has its own base and shares the stage", () => {
+    expect(plan({ kind: "open" }).seconds).toBe(5);
+    expect(plan({ kind: "open", state: { stage: 2, lastEnd: at - minutes(5), lastDay: "2026-12-09" } }).seconds).toBe(15);
+    expect(breathDuration("open", 0, settings)).toBe(5);
+  });
+});
+
+describe("when the stage resets", () => {
+  test("no reset while the last use was short ago", () => {
+    const result = plan({ state: { stage: 3, lastEnd: at - minutes(5), lastDay: "2026-12-09" } });
+    expect(result.stage).toBe(3);
+    expect(result.reset).toBe(false);
+  });
+
+  test("no reset even after 59 minutes", () => {
+    const result = plan({ state: { stage: 3, lastEnd: at - minutes(59), lastDay: "2026-12-09" } });
+    expect(result.reset).toBe(false);
+    expect(result.seconds).toBe(25);
+  });
+
+  test("a break of at least resetMinutes starts at the base again", () => {
+    const result = plan({ state: { stage: 3, lastEnd: at - minutes(60), lastDay: "2026-12-09" } });
+    expect(result.reset).toBe(true);
+    expect(result.resetReason).toBe("pause");
+    expect(result.stage).toBe(0);
+    expect(result.seconds).toBe(10);
+  });
+
+  test("midnight resets the stage", () => {
+    const result = plan({
+      now: new Date(2026, 11, 10, 0, 9).getTime(),
+      today: "2026-12-10",
+      state: { stage: 4, lastEnd: minutes(-1), lastDay: "2026-12-09" },
+    });
+    expect(result.resetReason).toBe("midnight");
+    expect(result.seconds).toBe(10);
+  });
+
+  test("a custom reset window is used", () => {
+    const short = { ...settings, resetMinutes: 30 };
+    expect(plan({ settings: short, state: { stage: 2, lastEnd: at - minutes(30), lastDay: "2026-12-09" } }).stage).toBe(0);
+    expect(plan({ settings: short, state: { stage: 2, lastEnd: at - minutes(29), lastDay: "2026-12-09" } }).stage).toBe(2);
+  });
+});
+
+describe("continue and close", () => {
+  test("Weiterschauen raises the stage and moves the last use", () => {
+    const first = plan();
+    const next = afterContinue(first, at, "2026-12-09");
+    expect(next).toEqual({ stage: 1, lastEnd: at, lastDay: "2026-12-09" });
+    expect(plan({ state: next }).seconds).toBe(15);
+  });
+
+  test("Doch nicht keeps the stage as it is", () => {
+    const state: BreathState = { stage: 2, lastEnd: at - minutes(3), lastDay: "2026-12-09" };
+    const closed = afterClose(state, at, "2026-12-09");
+    expect(closed.stage).toBe(2);
+    expect(closed.lastEnd).toBe(at);
+  });
+
+  test("the small line shows the stage and the seconds", () => {
+    expect(breathLabel("breath", plan({ state: { stage: 2, lastEnd: at - minutes(5), lastDay: "2026-12-09" } }))).toBe(
+      "Pause 3: 20 s",
+    );
+  });
+});
+
+describe("one breath", () => {
+  test("four seconds in, six seconds out", () => {
+    expect(BREATH_INHALE_SECONDS).toBe(4);
+    expect(BREATH_EXHALE_SECONDS).toBe(6);
+    expect(BREATH_CYCLE_SECONDS).toBe(10);
+    expect(breathPhase(0)).toBe("in");
+    expect(breathPhase(3)).toBe("in");
+    expect(breathPhase(4)).toBe("out");
+    expect(breathPhase(9)).toBe("out");
+    expect(breathPhase(10)).toBe("in");
+    expect(breathPhase(14)).toBe("out");
   });
 });
 
@@ -58,21 +141,5 @@ describe("the intent question", () => {
     expect(intentExpired(start, 5, start + 5 * 60_000)).toBe(true);
     expect(intentExpired(start, 5, start + 5 * 60_000 - 1)).toBe(false);
     expect(intentExpired(start, 0, start + 60 * 60_000)).toBe(false);
-  });
-});
-
-describe("the scroll brake", () => {
-  test("a hint at ten minutes, the forced pause at twenty", () => {
-    expect(SCROLL_HINT_MINUTES).toBe(10);
-    expect(SCROLL_BREATH_MINUTES).toBe(20);
-    expect(SCROLL_BREATH_SECONDS).toBe(15);
-    expect(scrollStage(9)).toBe("none");
-    expect(scrollStage(10)).toBe("hint");
-    expect(scrollStage(19)).toBe("hint");
-    expect(scrollStage(20)).toBe("breath");
-  });
-
-  test("afterwards a three minute cool-down", () => {
-    expect(SCROLL_COOLDOWN_MINUTES).toBe(3);
   });
 });

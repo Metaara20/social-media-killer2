@@ -66,12 +66,16 @@ export interface Settings {
   groups: AppGroup[];
   /** Pause before scrolling starts when a watched app opens. */
   openPause: OpenPauseType;
-  /** Seconds the opening breath (and the mirror) stays on screen. */
-  pauseSeconds: number;
-  /** The pause grows with every opening of the day. */
-  pauseGrow: boolean;
-  /** Longest growing pause of the day, in seconds. */
-  pauseGrowMax: number;
+  /** Seconds the opening pause holds at stage 0. */
+  pauseOpenSeconds: number;
+  /** Seconds the breathing pause holds at stage 0. */
+  pauseBaseSeconds: number;
+  /** Seconds each "Weiterschauen" adds to the next pause. */
+  pauseStepSeconds: number;
+  /** Longest pause of the day, in seconds. */
+  pauseMaxSeconds: number;
+  /** Minutes without a watched app that reset the pause stage. */
+  pauseResetMinutes: number;
   /** Coming back inside this many minutes skips the opening pause. */
   pauseSkipMinutes: number;
   /** The intent question also sets a mini limit for this visit. */
@@ -79,11 +83,15 @@ export interface Settings {
   /** Quiet hours: watched apps are locked for the whole window. */
   quietEnabled: boolean;
   quietStart: number;
+  quietStartMinute: number;
   quietEnd: number;
+  quietEndMinute: number;
   /** School window, locked as well (e.g. 8-14). */
   schoolEnabled: boolean;
   schoolStart: number;
+  schoolStartMinute: number;
   schoolEnd: number;
+  schoolEndMinute: number;
   /** Native only: allow the hidden "+1" counter. Off by default. */
   manualCount: boolean;
   /** Hash of the optional PIN that guards limits, apps and the lock. */

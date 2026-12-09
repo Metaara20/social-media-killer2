@@ -1,38 +1,167 @@
 /**
- * The opening pause, the intent question and the scroll brake.
+ * The breathing pauses, their stage and the intent question.
  *
- * All three are plain numbers so the settings screen, the browser preview and
- * the Android guard can agree on them without sharing a clock.
+ * Two separate things:
+ * - the opening pause when a watched app comes to the front: short, no extra
+ *   counter and no second wait on top,
+ * - the breathing pause during use: after X minutes in the app.
+ *
+ * Both share one stage (`stage`) — one "Weiterschauen" makes the next pause
+ * five seconds longer, up to the cap — and one timestamp of the last use
+ * (`lastEnd`). The stage survives a short break and is reset only by a long
+ * break or by midnight.
+ *
+ * All durations are seconds. The Android guard owns the live state; this file
+ * is the pure mirror of its arithmetic, so the rules can be tested in bun.
  */
 
-/** From this opening on, "Weiter" waits another minute. */
-export const OPEN_WAIT_AFTER = 5;
-export const OPEN_WAIT_SECONDS = 60;
+/* ------------------------------------------------------------- constants */
 
-/** The pause grows in five-second steps up to its cap. */
-export const GROW_STEP_SECONDS = 5;
-export const GROW_MAX_SECONDS = 45;
+/** Each "Weiterschauen" adds this much to the next pause. */
+export const BREATH_STEP_SECONDS = 5;
+/** Longest pause of the day, in seconds (default; the cap is a setting). */
+export const BREATH_MAX_DEFAULT = 60;
+/** First breathing pause during use, in seconds. */
+export const BREATH_BASE_DEFAULT = 10;
+/** First opening pause, in seconds. */
+export const BREATH_OPEN_DEFAULT = 5;
+/** A break this long (minutes) resets the stage. */
+export const BREATH_RESET_DEFAULT = 60;
+/** One breath: four seconds in, six seconds out. */
+export const BREATH_INHALE_SECONDS = 4;
+export const BREATH_EXHALE_SECONDS = 6;
+export const BREATH_CYCLE_SECONDS = BREATH_INHALE_SECONDS + BREATH_EXHALE_SECONDS;
 
-/** The longest opening pause of the day. First opening = one step. */
-export function growingPause(openCount: number, step = GROW_STEP_SECONDS, max = GROW_MAX_SECONDS): number {
-  const count = Math.max(1, Math.floor(openCount));
-  const size = Math.max(1, Math.round(step));
-  const cap = Math.max(size, Math.round(max));
-  return Math.min(cap, count * size);
+export type BreathKind = "open" | "breath";
+
+/** What the settings screen writes and the guard reads. */
+export interface BreathSettings {
+  /** Seconds of the opening pause at stage 0. */
+  openSeconds: number;
+  /** Seconds of the breathing pause at stage 0. */
+  baseSeconds: number;
+  /** Seconds added per stage. */
+  stepSeconds: number;
+  /** Longest pause, never above this. */
+  maxSeconds: number;
+  /** Minutes without a watched app that reset the stage. */
+  resetMinutes: number;
 }
 
-export function waitAfterOpenings(openCount: number): number {
-  return Math.max(0, Math.floor(openCount)) >= OPEN_WAIT_AFTER ? OPEN_WAIT_SECONDS : 0;
+export const BREATH_SETTINGS_DEFAULT: BreathSettings = {
+  openSeconds: BREATH_OPEN_DEFAULT,
+  baseSeconds: BREATH_BASE_DEFAULT,
+  stepSeconds: BREATH_STEP_SECONDS,
+  maxSeconds: BREATH_MAX_DEFAULT,
+  resetMinutes: BREATH_RESET_DEFAULT,
+};
+
+/** The stage and the moment the last watched use ended. */
+export interface BreathState {
+  /** How many times "Weiterschauen" was pressed since the last reset. */
+  stage: number;
+  /** Timestamp (ms) of the last use of a watched app; 0 = never. */
+  lastEnd: number;
+  /** Local day (YYYY-MM-DD) of `lastEnd`, for the midnight reset. */
+  lastDay: string;
+}
+
+export interface BreathInput {
+  kind: BreathKind;
+  /** Timestamp (ms) of the pause that is about to start. */
+  now: number;
+  /** Local day (YYYY-MM-DD) at `now`. */
+  today: string;
+  state: BreathState;
+  settings: BreathSettings;
+}
+
+export interface BreathPlan {
+  /** The stage this pause uses (after a reset it is 0). */
+  stage: number;
+  /** How long this pause holds, in seconds, never above the cap. */
+  seconds: number;
+  /** The stage was reset by midnight or by a long break. */
+  reset: boolean;
+  /** Why the stage was reset, for the debug card. */
+  resetReason: "" | "midnight" | "pause";
+}
+
+const whole = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
+
+/** The stage's length for one kind of pause. Never above the cap, never below one second. */
+export function breathDuration(kind: BreathKind, stage: number, settings: BreathSettings): number {
+  const base = Math.max(1, whole(kind === "open" ? settings.openSeconds : settings.baseSeconds));
+  const step = Math.max(0, whole(settings.stepSeconds));
+  const cap = Math.max(base, whole(settings.maxSeconds));
+  return Math.min(cap, base + Math.max(0, whole(stage)) * step);
 }
 
 /**
- * How long the pause holds. While it grows, the configured base is replaced
- * by the day's growing value; otherwise the base is used as it is.
+ * The pause that starts now.
+ *
+ * The stage stays when the last use is recent — also when the person comes
+ * back after five minutes. It resets after `resetMinutes` without a watched
+ * app and at midnight. Nothing here can produce a pause above the cap.
  */
-export function openHoldSeconds(openCount: number, baseSeconds: number, grow: boolean, growMax: number): number {
-  const base = Math.max(3, Math.round(baseSeconds));
-  if (!grow) return Math.min(15, base);
-  return Math.max(3, growingPause(openCount, GROW_STEP_SECONDS, growMax));
+export function nextBreath(input: BreathInput): BreathPlan {
+  const settings: BreathSettings = {
+    openSeconds: Math.max(1, whole(input.settings.openSeconds)),
+    baseSeconds: Math.max(1, whole(input.settings.baseSeconds)),
+    stepSeconds: Math.max(0, whole(input.settings.stepSeconds)),
+    maxSeconds: Math.max(1, whole(input.settings.maxSeconds)),
+    resetMinutes: Math.max(0, whole(input.settings.resetMinutes)),
+  };
+  const state = input.state;
+  let stage = Math.max(0, whole(state.stage));
+  let resetReason: "" | "midnight" | "pause" = "";
+
+  if (state.lastDay && input.today && state.lastDay !== input.today) {
+    stage = 0;
+    resetReason = "midnight";
+  } else if (state.lastEnd > 0 && settings.resetMinutes > 0) {
+    const gap = input.now - state.lastEnd;
+    if (gap >= settings.resetMinutes * 60_000) {
+      stage = 0;
+      resetReason = "pause";
+    }
+  }
+
+  return {
+    stage,
+    seconds: breathDuration(input.kind, stage, settings),
+    reset: resetReason !== "",
+    resetReason,
+  };
+}
+
+/**
+ * "Weiterschauen": the next pause is one step longer. The moment of the last
+ * use is updated too, so the reset clock starts now.
+ */
+export function afterContinue(plan: BreathPlan, now: number, today: string): BreathState {
+  return { stage: Math.min(999, Math.max(0, whole(plan.stage)) + 1), lastEnd: now, lastDay: today };
+}
+
+/**
+ * "Doch nicht" or leaving the app: the stage stays as it is and is not raised.
+ * Only the moment of the last use moves.
+ */
+export function afterClose(state: BreathState, now: number, today: string): BreathState {
+  return { stage: Math.max(0, whole(state.stage)), lastEnd: now, lastDay: today };
+}
+
+/** Inhale or exhale at this second of the pause. */
+export function breathPhase(elapsedSeconds: number): "in" | "out" {
+  const at = Math.max(0, whole(elapsedSeconds)) % BREATH_CYCLE_SECONDS;
+  return at < BREATH_INHALE_SECONDS ? "in" : "out";
+}
+
+/** "Pause 3: 20 s" — the small line that explains the length. */
+export function breathLabel(kind: BreathKind, plan: BreathPlan): string {
+  if (kind === "open") return plan.stage > 0 ? `Pause ${plan.stage + 1}: ${plan.seconds} s` : `${plan.seconds} s`;
+  return `Pause ${plan.stage + 1}: ${plan.seconds} s`;
 }
 
 /* --------------------------------------------------------------- intent */
@@ -61,21 +190,4 @@ export function intentMinutes(id: IntentChoiceId): number {
 export function intentExpired(chosenAt: number, minutes: number, now: number): boolean {
   if (minutes <= 0) return false;
   return now >= chosenAt + minutes * 60_000;
-}
-
-/* ---------------------------------------------------------- scroll brake */
-
-export const SCROLL_HINT_MINUTES = 10;
-export const SCROLL_BREATH_MINUTES = 20;
-export const SCROLL_BREATH_SECONDS = 15;
-/** After the forced pause, a fresh opening asks again for this long. */
-export const SCROLL_COOLDOWN_MINUTES = 3;
-
-export type ScrollStage = "none" | "hint" | "breath";
-
-/** How long the current visit has been scrolling without a real break. */
-export function scrollStage(continuousMinutes: number): ScrollStage {
-  if (continuousMinutes >= SCROLL_BREATH_MINUTES) return "breath";
-  if (continuousMinutes >= SCROLL_HINT_MINUTES) return "hint";
-  return "none";
 }

@@ -24,17 +24,23 @@ export const DEFAULT_SETTINGS: Settings = {
   breakEvery: 10,
   pushupDepth: "easy",
   openPause: "breath",
-  pauseSeconds: 5,
-  pauseGrow: true,
-  pauseGrowMax: 45,
-  pauseSkipMinutes: 1,
+  pauseOpenSeconds: 5,
+  pauseBaseSeconds: 10,
+  pauseStepSeconds: 5,
+  pauseMaxSeconds: 60,
+  pauseResetMinutes: 60,
+  pauseSkipMinutes: 5,
   intentLimit: true,
   quietEnabled: true,
   quietStart: 23,
+  quietStartMinute: 0,
   quietEnd: 7,
+  quietEndMinute: 0,
   schoolEnabled: false,
   schoolStart: 8,
+  schoolStartMinute: 0,
   schoolEnd: 14,
+  schoolEndMinute: 0,
   manualCount: false,
   pin: "",
   partyMaxPerWeek: 2,
@@ -199,6 +205,12 @@ export function parseState(raw: string | null): AppState {
           }
         : null;
     const settings = parsed.settings ?? base.settings;
+    // Fields of older stores; they are folded into the new pause model below.
+    const legacy = settings as Partial<Settings> & {
+      pauseSeconds?: number;
+      pauseGrow?: boolean;
+      pauseGrowMax?: number;
+    };
     return {
       v: 2,
       settings: {
@@ -217,17 +229,43 @@ export function parseState(raw: string | null): AppState {
             : PAUSE_TYPES.includes(settings.openPause)
               ? settings.openPause
               : base.settings.openPause,
-        pauseSeconds: clampNum(settings.pauseSeconds, base.settings.pauseSeconds, 3, 15),
-        pauseGrow: settings.pauseGrow !== false,
-        pauseGrowMax: clampNum(settings.pauseGrowMax, base.settings.pauseGrowMax, 15, 90),
+        // The old store grew the opening pause with every opening
+        // (`pauseGrow`, `pauseGrowMax`) and had one fixed `pauseSeconds`.
+        // The cap becomes the new cap, the fixed value the opening pause, and
+        // "no growing" becomes a step of zero. Nothing is kept twice.
+        pauseOpenSeconds: clampNum(
+          legacy.pauseOpenSeconds,
+          clampNum(legacy.pauseSeconds, base.settings.pauseOpenSeconds, 3, 15),
+          3,
+          15,
+        ),
+        pauseBaseSeconds: clampNum(legacy.pauseBaseSeconds, base.settings.pauseBaseSeconds, 5, 60),
+        pauseStepSeconds: clampNum(
+          legacy.pauseStepSeconds,
+          legacy.pauseGrow === false ? 0 : base.settings.pauseStepSeconds,
+          0,
+          15,
+        ),
+        pauseMaxSeconds: clampNum(
+          legacy.pauseMaxSeconds,
+          clampNum(legacy.pauseGrowMax, base.settings.pauseMaxSeconds, 15, 90),
+          15,
+          90,
+        ),
+        pauseResetMinutes: clampNum(legacy.pauseResetMinutes, base.settings.pauseResetMinutes, 15, 240),
         pauseSkipMinutes: clampNum(settings.pauseSkipMinutes, base.settings.pauseSkipMinutes, 0, 60),
         intentLimit: settings.intentLimit !== false,
-        quietEnabled: settings.quietEnabled === true,
+        // The night lock is on by default; only an explicit "off" keeps it off.
+        quietEnabled: settings.quietEnabled !== false,
         quietStart: clampNum(settings.quietStart, base.settings.quietStart, 0, 23),
+        quietStartMinute: clampNum(settings.quietStartMinute, base.settings.quietStartMinute, 0, 59),
         quietEnd: clampNum(settings.quietEnd, base.settings.quietEnd, 0, 23),
+        quietEndMinute: clampNum(settings.quietEndMinute, base.settings.quietEndMinute, 0, 59),
         schoolEnabled: settings.schoolEnabled === true,
         schoolStart: clampNum(settings.schoolStart, base.settings.schoolStart, 0, 23),
+        schoolStartMinute: clampNum(settings.schoolStartMinute, base.settings.schoolStartMinute, 0, 59),
         schoolEnd: clampNum(settings.schoolEnd, base.settings.schoolEnd, 0, 23),
+        schoolEndMinute: clampNum(settings.schoolEndMinute, base.settings.schoolEndMinute, 0, 59),
         manualCount: settings.manualCount === true,
         pin:
           typeof settings.pin === "string" && /^[0-9a-z]{1,12}$/.test(settings.pin) ? settings.pin : "",
@@ -428,17 +466,23 @@ export interface SettingsPatch {
   breakEvery?: number;
   pushupDepth?: PushupDepth;
   openPause?: OpenPauseType;
-  pauseSeconds?: number;
-  pauseGrow?: boolean;
-  pauseGrowMax?: number;
+  pauseOpenSeconds?: number;
+  pauseBaseSeconds?: number;
+  pauseStepSeconds?: number;
+  pauseMaxSeconds?: number;
+  pauseResetMinutes?: number;
   pauseSkipMinutes?: number;
   intentLimit?: boolean;
   quietEnabled?: boolean;
   quietStart?: number;
+  quietStartMinute?: number;
   quietEnd?: number;
+  quietEndMinute?: number;
   schoolEnabled?: boolean;
   schoolStart?: number;
+  schoolStartMinute?: number;
   schoolEnd?: number;
+  schoolEndMinute?: number;
   manualCount?: boolean;
   pin?: string;
   partyMaxPerWeek?: number;

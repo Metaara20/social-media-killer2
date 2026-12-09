@@ -11,6 +11,7 @@ import {
   normalizeVi,
   quizKindFor,
   similarity,
+  vocabAlternative,
   LEARN_MAX_TASKS,
   LEARN_MAX_REVIEWS,
   LEARN_MIN_TASKS,
@@ -345,5 +346,28 @@ describe("old stores", () => {
     expect(state.learn.days["2026-12-08"].total).toBe(9);
     expect(state.learn.days.kaputt).toBeUndefined();
     expect(state.learn.best).toBe(0);
+  });
+});
+
+describe("the lock-screen vocabulary card", () => {
+  const items = VI_ITEMS.slice(0, 20);
+
+  test("it asks three due words and offers wrong meanings that are not correct", () => {
+    const saved: Record<string, LearnItemProgress> = {};
+    for (const item of items.slice(0, 3)) {
+      saved[item.id] = { box: 1, nextDue: today, seen: true, correct: 1, wrong: 0 };
+    }
+    const alt = vocabAlternative(items, saved, today);
+    expect(alt.due).toHaveLength(3);
+    expect(alt.due[0].vi.length).toBeGreaterThan(0);
+    expect(alt.options.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(alt.options).size).toBe(alt.options.length);
+    for (const item of alt.due) expect(alt.options).not.toContain(item.deutsch);
+  });
+
+  test("a fresh course still offers three words", () => {
+    const alt = vocabAlternative(items, {}, today);
+    expect(alt.due).toHaveLength(3);
+    for (const item of alt.due) expect(alt.options).not.toContain(item.deutsch);
   });
 });

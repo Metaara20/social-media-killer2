@@ -55,8 +55,16 @@ export interface GuardDebug {
   streak: number;
   streakBest: number;
   goalMet: boolean;
-  /** Openings of watched apps today. */
-  openCount: number;
+  /** The shared pause stage the next pause uses. */
+  breathStage: number;
+  /** Timestamp of the last use of a watched app. */
+  breathLastEnd: number;
+  /** How long the next breathing pause holds, in seconds. */
+  breathNextSeconds: number;
+  /** Open night or school window right now. */
+  window: string;
+  /** Answers from the lock-screen vocabulary that wait for the app. */
+  learnQueued: number;
 }
 
 /** One app on one day, straight from the guard's statistics. */
@@ -93,25 +101,35 @@ interface GuardApi {
     maxDebt: number;
     pushupRate: number;
     openPause: string;
-    pauseSeconds: number;
+    pauseOpenSeconds: number;
+    pauseBaseSeconds: number;
+    pauseStepSeconds: number;
+    pauseMaxSeconds: number;
+    pauseResetMinutes: number;
     pauseSkipMinutes: number;
     quietEnabled: boolean;
     quietStart: number;
+    quietStartMinute: number;
     quietEnd: number;
+    quietEndMinute: number;
     schoolEnabled: boolean;
     schoolStart: number;
+    schoolStartMinute: number;
     schoolEnd: number;
-    pauseGrowMax: number;
+    schoolEndMinute: number;
     intentLimit: boolean;
     reason: string;
     vocab: string;
     altBonus: number;
     learnVocab: string;
+    learnOptions: string;
+    learnTtsRate: number;
     learnVocabAlt: boolean;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
   takeBorrowed(): Promise<{ minutes: number; entries?: { day: string; minutes: number }[] }>;
+  takeLearnAnswers(): Promise<{ answers?: { id: string; correct: boolean }[] }>;
   borrow(options: { minutes: number }): Promise<{ ok: boolean }>;
   apps(): Promise<{ apps: { package: string; label: string }[] }>;
   debug(): Promise<GuardDebug>;
@@ -189,7 +207,7 @@ export async function listGuardApps(): Promise<GuardApp[]> {
 export async function configureGuard(
   settings: Settings,
   bonusMinutes: number,
-  learnVocab: { vi: string; deutsch: string }[] = [],
+  learn: { due: { id: string; vi: string; deutsch: string }[]; options: string[] } = { due: [], options: [] },
 ): Promise<void> {
   if (!isNativeApp()) return;
   const payload = settings.groups.map((group) => ({
@@ -205,20 +223,29 @@ export async function configureGuard(
     maxDebt: Math.max(0, Math.round(settings.maxDebt)),
     pushupRate: Math.max(1, Math.round(settings.perRep.pushup)),
     openPause: settings.openPause,
-    pauseSeconds: Math.min(15, Math.max(3, Math.round(settings.pauseSeconds))),
+    pauseOpenSeconds: Math.min(15, Math.max(3, Math.round(settings.pauseOpenSeconds))),
+    pauseBaseSeconds: Math.min(60, Math.max(5, Math.round(settings.pauseBaseSeconds))),
+    pauseStepSeconds: Math.min(15, Math.max(0, Math.round(settings.pauseStepSeconds))),
+    pauseMaxSeconds: Math.min(90, Math.max(15, Math.round(settings.pauseMaxSeconds))),
+    pauseResetMinutes: Math.min(240, Math.max(15, Math.round(settings.pauseResetMinutes))),
     pauseSkipMinutes: Math.max(0, Math.round(settings.pauseSkipMinutes)),
     quietEnabled: settings.quietEnabled,
     quietStart: Math.round(settings.quietStart),
+    quietStartMinute: Math.round(settings.quietStartMinute),
     quietEnd: Math.round(settings.quietEnd),
+    quietEndMinute: Math.round(settings.quietEndMinute),
     schoolEnabled: settings.schoolEnabled,
     schoolStart: Math.round(settings.schoolStart),
+    schoolStartMinute: Math.round(settings.schoolStartMinute),
     schoolEnd: Math.round(settings.schoolEnd),
-    pauseGrowMax: settings.pauseGrow ? Math.max(15, Math.round(settings.pauseGrowMax)) : 0,
+    schoolEndMinute: Math.round(settings.schoolEndMinute),
     intentLimit: settings.intentLimit,
     reason: settings.reason.slice(0, 120),
     vocab: JSON.stringify(settings.vocab.slice(0, 5)),
     altBonus: Math.max(0, Math.round(settings.altBonus)),
-    learnVocab: JSON.stringify(settings.learnVocabAlt ? learnVocab.slice(0, 3) : []),
+    learnVocab: JSON.stringify(settings.learnVocabAlt ? learn.due.slice(0, 3) : []),
+    learnOptions: JSON.stringify(settings.learnVocabAlt ? learn.options.slice(0, 12) : []),
+    learnTtsRate: settings.learnTtsRate,
     learnVocabAlt: settings.learnVocabAlt,
   }).catch(() => undefined);
 }
@@ -298,8 +325,24 @@ export async function takeBorrowedMinutes(): Promise<{ day: string; minutes: num
   }
 }
 
-/** Borrow 15 minutes straight from the home screen of the Android app. */
-export async function borrowMinutes(minutes = 15): Promise<boolean> {
+/**
+ * Answers given on the lock-screen vocabulary card. The guard only queues
+ * them; the Leitner boxes are graded in one place, by the app.
+ */
+export async function takeLearnAnswers(): Promise<{ id: string; correct: boolean }[]> {
+  if (!isNativeApp()) return [];
+  try {
+    const result = await Guard.takeLearnAnswers();
+    const rows = Array.isArray(result?.answers) ? result.answers : [];
+    return rows
+      .map((row) => ({ id: `${row?.id ?? ""}`.trim(), correct: row?.correct === true }))
+      .filter((row) => row.id.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+/** Borrow 15 minutes straight from the home screen of the Android app. */export async function borrowMinutes(minutes = 15): Promise<boolean> {
   if (!isNativeApp()) return false;
   try {
     const result = await Guard.borrow({ minutes });
@@ -358,7 +401,11 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       streak: num(raw.streak),
       streakBest: num(raw.streakBest),
       goalMet: Boolean(raw.goalMet),
-      openCount: num(raw.openCount),
+      breathStage: num(raw.breathStage),
+      breathLastEnd: num(raw.breathLastEnd),
+      breathNextSeconds: num(raw.breathNextSeconds),
+      window: `${raw.window ?? ""}`,
+      learnQueued: num(raw.learnQueued),
     };
   } catch {
     return null;

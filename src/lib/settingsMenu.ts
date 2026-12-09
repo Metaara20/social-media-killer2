@@ -17,6 +17,12 @@ export const DEPTH_LABELS: Record<PushupDepth, string> = {
 
 const hour = (value: number): string => `${Math.round(value)}`.padStart(2, "0");
 
+/** 23:00, 7:30 — the clock lines in the settings summaries. */
+export function clock(value: number, minute = 0): string {
+  const minutes = `${Math.max(0, Math.min(59, Math.round(minute)))}`.padStart(2, "0");
+  return `${hour(value)}:${minutes}`;
+}
+
 export function groupsSummary(groups: AppGroup[]): string {
   const minutes = groups.reduce((sum, group) => sum + Math.max(0, Math.round(group.minutes)), 0);
   return `${groups.length} ${groups.length === 1 ? "Gruppe" : "Gruppen"} · ${minutes} Min`;
@@ -24,10 +30,7 @@ export function groupsSummary(groups: AppGroup[]): string {
 
 export function pauseSummary(settings: Settings): string {
   const breath = settings.breakEvery === 0 ? "Atem aus" : `Atem alle ${settings.breakEvery} Min`;
-  const hold = settings.pauseGrow
-    ? `wächst bis ${settings.pauseGrowMax} Sek`
-    : `${settings.pauseSeconds} Sek`;
-  return `${PAUSE_LABELS[settings.openPause]} · ${hold} · ${breath}`;
+  return `${PAUSE_LABELS[settings.openPause]} · ${settings.pauseBaseSeconds}–${settings.pauseMaxSeconds} Sek · ${breath}`;
 }
 
 export function trainingSummary(settings: Settings): string {
@@ -36,7 +39,7 @@ export function trainingSummary(settings: Settings): string {
 
 export function limitsSummary(settings: Settings): string {
   const quiet = settings.quietEnabled
-    ? `Nacht ${hour(settings.quietStart)}–${hour(settings.quietEnd)}`
+    ? `Nacht ${clock(settings.quietStart, settings.quietStartMinute)}–${clock(settings.quietEnd, settings.quietEndMinute)}`
     : "ohne Nachtsperre";
   return `bis ${settings.maxDebt} Min Schulden · ${quiet}`;
 }

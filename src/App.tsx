@@ -1,16 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { HomeView } from "./views/Home";
 import { TrainView } from "./views/Train";
 import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { LearnView } from "./views/Learn";
 import { VI_ITEMS } from "./data/vi";
-import { buildDayPlan, dueVocabIds } from "./lib/learn";
+import { buildDayPlan, vocabAlternative } from "./lib/learn";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
 import { BreathBreak } from "./components/BreathBreak";
 import { FirstPinPrompt } from "./components/FirstPin";
 import {
   dayKey,
+  learnAnswer,
   markAccountReset,
   needsAccountReset,
   resetAccount,
@@ -24,6 +25,7 @@ import {
   refreshGuard,
   resetGuardAccount,
   startGuard,
+  takeLearnAnswers,
   takeOpenTab,
 } from "./lib/guard";
 import { markPinPromptSeen, pinPromptSeen, shouldOfferPin } from "./lib/safety";
@@ -58,12 +60,14 @@ export default function App() {
   const earned = todayOf(state).earned;
   const today = dayKey();
   const learnDone = state.learn.days[today]?.done === true;
-  const learnVocab = state.settings.learnVocabAlt
-    ? dueVocabIds(VI_ITEMS, state.learn.items, today).flatMap((id) => {
-        const item = VI_ITEMS.find((entry) => entry.id === id);
-        return item ? [{ vi: item.vi, deutsch: item.deutsch }] : [];
-      })
-    : [];
+  // Three due items plus wrong choices for the lock screen's vocabulary card.
+  const learnVocab = useMemo(
+    () =>
+      state.settings.learnVocabAlt
+        ? vocabAlternative(VI_ITEMS, state.learn.items, today)
+        : { due: [], options: [] },
+    [state.settings.learnVocabAlt, state.learn.items, today],
+  );
 
   // Once, on the very first start: recommend a PIN without blocking anything.
   useEffect(() => {
@@ -145,6 +149,21 @@ export default function App() {
       stop?.();
     };
   }, []);
+
+  // Answers given on the lock screen are queued in the guard; they become
+  // Leitner boxes here, so there is only one place that grades a word.
+  useEffect(() => {
+    if (!native) return;
+    let alive = true;
+    void (async () => {
+      const answers = await takeLearnAnswers();
+      if (!alive) return;
+      for (const answer of answers) learnAnswer(answer.id, answer.correct);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [native, today, ledgerPing]);
 
   // "Trainieren" on the lock screen opens the camera right away.
   useEffect(() => {

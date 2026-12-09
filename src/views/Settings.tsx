@@ -48,7 +48,7 @@ import {
   pauseSummary,
   trainingSummary,
 } from "../lib/settingsMenu";
-import { INTENT_CHOICES, OPEN_WAIT_AFTER, OPEN_WAIT_SECONDS } from "../lib/pauses";
+import { INTENT_CHOICES } from "../lib/pauses";
 import { tapFeedback } from "../lib/haptics";
 
 const APK_FALLBACK = "https://metaara20.github.io/social-media-killer2/social-media-killer.apk";
@@ -78,6 +78,30 @@ function HourSelect({
         {Array.from({ length: 24 }, (_, hour) => (
           <option key={hour} value={hour}>
             {`${hour}`.padStart(2, "0")}:00
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** Minutes for the quiet and school windows: 00, 15, 30 or 45. */
+function MinuteSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (minute: number) => void;
+}) {
+  return (
+    <label className="hour-row">
+      <span>{label}</span>
+      <select className="hour-select" value={value} onChange={(event) => onChange(Number(event.target.value))}>
+        {[0, 15, 30, 45].map((minute) => (
+          <option key={minute} value={minute}>
+            {`${minute}`.padStart(2, "0")}
           </option>
         ))}
       </select>
@@ -348,36 +372,18 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   ))}
                 </div>
                 <p className="tiny">{pause.hint}</p>
-                <Toggle
-                  label="Mit jedem Öffnen länger"
-                  checked={settings.pauseGrow}
-                  onChange={(pauseGrow) => updateSettings({ pauseGrow })}
+                <Range
+                  label="Dauer der Öffnungspause"
+                  value={settings.pauseOpenSeconds}
+                  min={3}
+                  max={15}
+                  step={1}
+                  suffix="Sek"
+                  onChange={(pauseOpenSeconds) => updateSettings({ pauseOpenSeconds })}
                 />
-                {settings.pauseGrow ? (
-                  <Range
-                    label="Längste Pause des Tages"
-                    value={settings.pauseGrowMax}
-                    min={15}
-                    max={90}
-                    step={5}
-                    suffix="Sek"
-                    onChange={(pauseGrowMax) => updateSettings({ pauseGrowMax })}
-                  />
-                ) : (
-                  <Range
-                    label="Dauer der Pause"
-                    value={settings.pauseSeconds}
-                    min={3}
-                    max={15}
-                    step={1}
-                    suffix="Sek"
-                    onChange={(pauseSeconds) => updateSettings({ pauseSeconds })}
-                  />
-                )}
                 <p className="tiny">
-                  {settings.pauseGrow
-                    ? `5 s, 10 s, 15 s … bis ${settings.pauseGrowMax} s – um Mitternacht beginnt es wieder bei 5 s. Ab dem ${OPEN_WAIT_AFTER}. Öffnen kommen ${OPEN_WAIT_SECONDS} s Wartezeit dazu, bevor „Weiter“ erscheint. „Doch nicht“ geht immer sofort.`
-                    : `Feste Dauer. Ab dem ${OPEN_WAIT_AFTER}. Öffnen kommen zusätzlich ${OPEN_WAIT_SECONDS} s Wartezeit.`}
+                  Kein eigener Zähler und keine zweite Wartezeit: Es bleibt bei dieser kurzen Pause. Nur die Stufe
+                  unten verlängert sie um je {settings.pauseStepSeconds} s.
                 </p>
                 <Range
                   label="Nicht erneut zeigen, wenn du innerhalb von"
@@ -416,19 +422,71 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               </section>
 
               <section className="card">
-                <span className="label">Atem-Pause beim Scrollen</span>
+                <span className="label">Atempause beim Nutzen</span>
+                <p className="note">
+                  Nach dieser Zeit ununterbrochener Nutzung kommt die Atempause: erst einatmen, dann ausatmen. Sie
+                  beginnt bei {settings.pauseBaseSeconds} s.
+                </p>
+                <div className="chips">
+                  {[0, 5, 10, 15, 20].map((minutes) => (
+                    <button
+                      key={minutes}
+                      className={`chip ${settings.breakEvery === minutes ? "active" : ""}`}
+                      onClick={() => updateSettings({ breakEvery: minutes })}
+                    >
+                      {minutes === 0 ? "Aus" : `${minutes} Min`}
+                    </button>
+                  ))}
+                </div>
                 <Range
-                  label="Pause alle"
-                  value={settings.breakEvery}
-                  min={0}
+                  label="Erste Atempause"
+                  value={settings.pauseBaseSeconds}
+                  min={5}
                   max={60}
                   step={5}
-                  suffix={settings.breakEvery === 0 ? "aus" : "Min"}
-                  onChange={(breakEvery) => updateSettings({ breakEvery })}
+                  suffix="Sek"
+                  onChange={(pauseBaseSeconds) => updateSettings({ pauseBaseSeconds })}
                 />
                 <p className="tiny">
-                  Ab und zu legt sich eine kurze Atem-Pause über den Bildschirm. Bei 5 und 1 Minute Restzeit kommt
-                  zusätzlich ein dezenter Hinweis. 0 schaltet die Pausen aus.
+                  Vier Sekunden ein, sechs Sekunden aus. „Weiterschauen“ macht die nächste Pause um{" "}
+                  {settings.pauseStepSeconds} s länger, „Doch nicht“ nicht.
+                </p>
+                <Range
+                  label="Obergrenze"
+                  value={settings.pauseMaxSeconds}
+                  min={15}
+                  max={90}
+                  step={5}
+                  suffix="Sek"
+                  onChange={(pauseMaxSeconds) => updateSettings({ pauseMaxSeconds })}
+                />
+                <Range
+                  label="Schritt pro Stufe"
+                  value={settings.pauseStepSeconds}
+                  min={0}
+                  max={15}
+                  step={5}
+                  suffix={settings.pauseStepSeconds === 0 ? "fest" : "Sek"}
+                  onChange={(pauseStepSeconds) => updateSettings({ pauseStepSeconds })}
+                />
+                <p className="tiny">
+                  Die Stufe gilt für beide Pausen zusammen. Nach einer Pause ohne überwachte App bleibt sie erhalten,
+                  auch wenn du nach fünf Minuten zurückkommst. Erst nach dieser Zeit beginnt sie wieder bei der Basis:
+                </p>
+                <div className="chips">
+                  {[30, 60, 90, 120].map((minutes) => (
+                    <button
+                      key={minutes}
+                      className={`chip ${settings.pauseResetMinutes === minutes ? "active" : ""}`}
+                      onClick={() => updateSettings({ pauseResetMinutes: minutes })}
+                    >
+                      {minutes} Min
+                    </button>
+                  ))}
+                </div>
+                <p className="tiny">
+                  Um Mitternacht beginnt die Stufe immer wieder bei der Basis. Bei 5 und 1 Minute Restzeit kommt
+                  zusätzlich ein dezenter Hinweis.
                 </p>
               </section>
             </>
@@ -538,10 +596,22 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                     value={settings.quietStart}
                     onChange={(quietStart) => updateSettings({ quietStart })}
                   />
+                  <MinuteSelect
+                    label="Minute"
+                    value={settings.quietStartMinute}
+                    onChange={(quietStartMinute) => updateSettings({ quietStartMinute })}
+                  />
+                </div>
+                <div className="hour-pair">
                   <HourSelect
                     label="bis"
                     value={settings.quietEnd}
                     onChange={(quietEnd) => updateSettings({ quietEnd })}
+                  />
+                  <MinuteSelect
+                    label="Minute"
+                    value={settings.quietEndMinute}
+                    onChange={(quietEndMinute) => updateSettings({ quietEndMinute })}
                   />
                 </div>
                 <Toggle
@@ -555,15 +625,28 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                     value={settings.schoolStart}
                     onChange={(schoolStart) => updateSettings({ schoolStart })}
                   />
+                  <MinuteSelect
+                    label="Minute"
+                    value={settings.schoolStartMinute}
+                    onChange={(schoolStartMinute) => updateSettings({ schoolStartMinute })}
+                  />
+                </div>
+                <div className="hour-pair">
                   <HourSelect
                     label="bis"
                     value={settings.schoolEnd}
                     onChange={(schoolEnd) => updateSettings({ schoolEnd })}
                   />
+                  <MinuteSelect
+                    label="Minute"
+                    value={settings.schoolEndMinute}
+                    onChange={(schoolEndMinute) => updateSettings({ schoolEndMinute })}
+                  />
                 </div>
                 <p className="tiny">
-                  Standard ist 23:00–07:00. In diesen Fenstern hilft auch Borgen nicht, und Training schaltet nichts
-                  frei – nur „Ruhe“ und dein Warum-Bild. Der Party-Modus pausiert die Nachtsperre für seine Zeit.
+                  Standard ist 23:00–07:00, Minuten zählen mit. In diesen Fenstern hilft auch Borgen nicht, und
+                  Training schaltet nichts frei – nur Atmen und Schließen. Das Fenster gilt auch mitten in der Nutzung
+                  und beginnt ohne dein Zutun. Der Party-Modus pausiert die Nachtsperre für seine Zeit.
                 </p>
               </section>
             </>
