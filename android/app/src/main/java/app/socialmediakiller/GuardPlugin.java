@@ -215,6 +215,12 @@ public class GuardPlugin extends Plugin {
         call.resolve(GuardService.statsSnapshot(getContext()));
     }
 
+    /** The stored reasons of the why question, oldest first. */
+    @PluginMethod
+    public void reasons(PluginCall call) {
+        call.resolve(GuardService.whySnapshot(getContext()));
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
         GuardService.start(getContext());

@@ -8,6 +8,15 @@ import {
   type PushupCalibration,
 } from "../lib/counting";
 import { getPoseLandmarker, type PosePrecision } from "../lib/pose";
+import {
+  START_READY,
+  beginCountdown,
+  canCancel,
+  countdownTick,
+  counts,
+  finishCountdown,
+  type StartState,
+} from "../lib/countdown";
 import { ACTIVITIES, type ActivityDef, type ActivityId, type PushupDepth } from "../lib/types";
 
 interface Props {
@@ -144,6 +153,9 @@ export function CameraTrainer({
   });
   const wasCalibrating = useRef(hud.calibrating);
   const [calibrated, setCalibrated] = useState(false);
+  const [start, setStart] = useState<StartState>(START_READY);
+  const startAt = useRef(0);
+  const depthRef = useRef(depth);
 
   useEffect(() => {
     repHandler.current = onRep;
@@ -151,6 +163,7 @@ export function CameraTrainer({
 
   // Depth changes take effect immediately; the camera keeps running.
   useEffect(() => {
+    depthRef.current = depth;
     sessionRef.current?.setDepth(depth);
   }, [depth]);
 
@@ -218,6 +231,32 @@ export function CameraTrainer({
     }
   };
 
+  // 3 – 2 – 1: one vibration and one tone per number.
+  useEffect(() => {
+    if (start.phase !== "count") return;
+    try {
+      navigator.vibrate?.(120);
+    } catch {
+      // no vibration motor
+    }
+    beep();
+    const id = window.setTimeout(() => setStart((current) => countdownTick(current)), 900);
+    return () => window.clearTimeout(id);
+  }, [start, beep]);
+
+  // "Los" holds for a moment, then a fresh session starts to count. The
+  // push-up calibration runs after the countdown, not during it.
+  useEffect(() => {
+    if (start.phase !== "go") return;
+    speak("Los", true);
+    const id = window.setTimeout(() => {
+      sessionRef.current = new RepSession(activity.id, depthRef.current);
+      startAt.current = performance.now();
+      setStart((current) => finishCountdown(current));
+    }, 700);
+    return () => window.clearTimeout(id);
+  }, [start.phase, activity.id, speak]);
+
   // The moment the last owed minute is paid: vibration, a tone and a word.
   const previousDebt = useRef<number | null>(debtNow ?? null);
   useEffect(() => {
@@ -266,9 +305,11 @@ export function CameraTrainer({
     let lastVideoTime = -1;
     let lastHudAt = 0;
     let seenReps = 0;
-    const session = new RepSession(activity.id, depth);
-    sessionRef.current = session;
-    const startedAt = performance.now();
+    // A new exercise or a new model starts at the gate again: nothing counts
+    // until "Start" and "Los".
+    sessionRef.current = null;
+    startAt.current = 0;
+    setStart(START_READY);
 
     const run = async () => {
       try {
@@ -337,7 +378,30 @@ export function CameraTrainer({
             });
           }
 
-          const output = session.update(landmarks, world, performance.now() - startedAt);
+          const session = sessionRef.current;
+          if (!session) {
+            // Before "Los" the camera shows the pose and the hint, but no
+            // repetition reaches the account.
+            if (performance.now() - lastHudAt > 200) {
+              lastHudAt = performance.now();
+              setHud({
+                reps: 0,
+                meter: null,
+                hint: "",
+                ok: Boolean(landmarks),
+                angle: null,
+                drop: null,
+                prompt: "Start drücken",
+                notice: "",
+                calibrating: false,
+                phase: "unknown",
+                progress: null,
+                calibration: null,
+              });
+            }
+            return;
+          }
+          const output = session.update(landmarks, world, performance.now() - startAt.current);
           if (output.reps > seenReps) {
             repHandler.current(output.reps - seenReps);
             seenReps = output.reps;
@@ -378,7 +442,7 @@ export function CameraTrainer({
       cancelled = true;
       cancelAnimationFrame(frame);
       stream?.getTracks().forEach((track) => track.stop());
-      if (sessionRef.current === session) sessionRef.current = null;
+      sessionRef.current = null;
       window.speechSynthesis?.cancel();
     };
   }, [activity.id, precision, beep, speak]);
@@ -399,6 +463,16 @@ export function CameraTrainer({
   const recalibrate = () => {
     sessionRef.current?.resetCalibration();
     setSheet(false);
+  };
+
+  const beginStart = () => {
+    if (status !== "ready") return;
+    setStart(beginCountdown());
+  };
+
+  const cancelStart = () => {
+    if (!canCancel(start)) return;
+    setStart(START_READY);
   };
 
   return (
@@ -480,6 +554,29 @@ export function CameraTrainer({
         </div>
       ) : (
         <>
+          {!counts(start) && (
+            <div className="train-start">
+              {start.phase === "ready" && (
+                <button className="train-start-btn" onClick={beginStart}>
+                  Start
+                </button>
+              )}
+              {start.phase === "count" && (
+                <>
+                  <div className="train-start-number">{start.left}</div>
+                  <button className="train-start-cancel" onClick={cancelStart}>
+                    Abbrechen
+                  </button>
+                </>
+              )}
+              {start.phase === "go" && <div className="train-start-number go">Los</div>}
+            </div>
+          )}
+          {counts(start) && (
+            <button className="train-done" onClick={onEnd}>
+              Fertig
+            </button>
+          )}
           <div className={`train-prompt ${hud.ok ? "" : "warn"}`}>
             {hud.ok ? hud.prompt : hud.prompt || hud.hint}
           </div>

@@ -13,7 +13,22 @@ export interface StatApp {
 
 export interface StatDay {
   day: string;
+  /** All minutes earned that day: training plus learning, maths and mail. */
   earned: number;
+  /** The part that came from training. */
+  earnedTraining?: number;
+  /** The part that came from learning, maths or mail. */
+  earnedAlt?: number;
+  /** Minutes carried over from yesterday. */
+  carry?: number;
+  /** Minutes borrowed that day. */
+  borrowed?: number;
+  /** Debt from yesterday that came off that day. */
+  debt?: number;
+  /** Sum of the group limits that day. */
+  limit?: number;
+  /** Minutes a finished party was credited back that day. */
+  partyCredit?: number;
   used: number;
   apps: StatApp[];
   /** What the day allowed, when the guard knew it. */
@@ -52,6 +67,111 @@ export function dayTotals(days: StatDay[]): Totals {
     }
   }
   return totals;
+}
+
+export interface DayBreakdownInput {
+  limit: number;
+  earnedTraining: number;
+  earnedAlt: number;
+  borrowed: number;
+  carry: number;
+  debt: number;
+  /** Minutes a finished party was credited back. */
+  partyCredit?: number;
+  used: number;
+  /** What the guard recorded for that day, when it knew it. */
+  allowed?: number;
+}
+
+export interface DayBreakdown {
+  limit: number;
+  earnedTraining: number;
+  earnedAlt: number;
+  borrowed: number;
+  carry: number;
+  debt: number;
+  partyCredit: number;
+  used: number;
+  allowed: number;
+  /** allowed − used; negative means over the limit. */
+  rest: number;
+  /** Minutes over the limit, 0 when the day stayed inside it. */
+  over: number;
+  parts: { label: string; value: number }[];
+  sentence: string;
+  /** Recorded allowance minus the parts; not zero means the numbers do not add up. */
+  gap: number;
+}
+
+const minutes = (value: number): number => (Number.isFinite(value) ? Math.round(value) : 0);
+
+/**
+ * One day, in the order a person reads it: limit, what was earned, what was
+ * borrowed, what came from yesterday, what was used, what is left. The same
+ * numbers as `budgetRows` on the phone, so a line that does not add up points
+ * at a real fault instead of a display quirk.
+ */
+export function dayBreakdown(input: DayBreakdownInput): DayBreakdown {
+  const limit = Math.max(0, minutes(input.limit));
+  const earnedTraining = Math.max(0, minutes(input.earnedTraining));
+  const earnedAlt = Math.max(0, minutes(input.earnedAlt));
+  const borrowed = Math.max(0, minutes(input.borrowed));
+  const carry = Math.max(0, minutes(input.carry));
+  const debt = Math.max(0, minutes(input.debt));
+  const partyCredit = Math.max(0, minutes(input.partyCredit ?? 0));
+  const used = Math.max(0, minutes(input.used));
+  const sum = limit + earnedTraining + earnedAlt + borrowed + carry + partyCredit - debt;
+  const recorded = Math.max(0, minutes(input.allowed ?? 0));
+  const allowed = recorded > 0 ? recorded : Math.max(0, sum);
+  const rest = allowed - used;
+
+  const parts: { label: string; value: number }[] = [
+    { label: "Limit", value: limit },
+    { label: "Training", value: earnedTraining },
+    { label: "Lernen", value: earnedAlt },
+  ];
+  if (borrowed > 0) parts.push({ label: "Geborgt", value: borrowed });
+  if (carry > 0) parts.push({ label: "Übertrag", value: carry });
+  if (partyCredit > 0) parts.push({ label: "Party", value: partyCredit });
+  if (debt > 0) parts.push({ label: "Schulden", value: -debt });
+  parts.push({ label: "Verbraucht", value: used });
+  parts.push({ label: rest >= 0 ? "Rest" : "Über dem Limit", value: Math.abs(rest) });
+
+  const plus = [`${limit} Limit`];
+  if (earnedTraining > 0) plus.push(`${earnedTraining} Training`);
+  if (earnedAlt > 0) plus.push(`${earnedAlt} Lernen`);
+  if (borrowed > 0) plus.push(`${borrowed} geborgt`);
+  if (carry > 0) plus.push(`${carry} Übertrag`);
+  if (partyCredit > 0) plus.push(`${partyCredit} Party`);
+  let sentence = plus.join(" + ");
+  if (debt > 0) sentence += ` − ${debt} Schulden von gestern`;
+  sentence += ` = ${allowed} erlaubt, ${used} benutzt`;
+  const word = (value: number) => (value === 1 ? "Minute" : "Minuten");
+  if (rest > 0) {
+    sentence += ` → ${rest} ${word(rest)} übrig`;
+  } else if (rest === 0) {
+    sentence += " → genau das Limit genutzt";
+  } else {
+    sentence += ` → ${-rest} ${word(-rest)} über dem Limit`;
+    if (borrowed > 0) sentence += ` (${borrowed} geborgt)`;
+  }
+
+  return {
+    limit,
+    earnedTraining,
+    earnedAlt,
+    borrowed,
+    carry,
+    debt,
+    partyCredit,
+    used,
+    allowed,
+    rest,
+    over: Math.max(0, -rest),
+    parts,
+    sentence: `${sentence}.`,
+    gap: recorded > 0 ? recorded - sum : 0,
+  };
 }
 
 /** "45 Min", "2 h 10 Min", "3 h" — compact enough for a tile and a sentence. */

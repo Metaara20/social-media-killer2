@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { daysAgo, emptyDay, useApp } from "../lib/store";
-import { dateShort, weekdayShort } from "../lib/format";
+import { dateShort, timeShort, weekdayShort } from "../lib/format";
 import { ACTIVITIES } from "../lib/types";
-import { guardStats, isNativeApp, type GuardDayStat } from "../lib/guard";
+import { guardReasons, guardStats, isNativeApp, type GuardDayStat } from "../lib/guard";
+import { whyLabel, whySummary, type WhyEntry } from "../lib/why";
 import {
+  dayBreakdown,
   dayTotals,
   latestTime,
   nightsAfterMidnight,
@@ -98,6 +100,46 @@ function WeeklySentence({
   );
 }
 
+/** "Warum ich öffne": the last 20 reasons and the chips of this week. */
+function WhySection({ entries }: { entries: WhyEntry[] }) {
+  const summary = whySummary(entries, Date.now());
+  if (summary.recent.length === 0) return null;
+  return (
+    <section className="card why-card">
+      <div className="row-between">
+        <span className="label">Warum ich öffne</span>
+        <span className="label dim">letzte 20</span>
+      </div>
+      {summary.top && (
+        <p className="note">
+          Diese Woche am häufigsten: <b>{summary.top}</b> ({summary.week[0]?.count}×).
+        </p>
+      )}
+      {summary.week.length > 0 && (
+        <div className="why-chips">
+          {summary.week.map((chip) => (
+            <span className="why-chip" key={chip.label}>
+              {chip.label} <b>{chip.count}</b>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="why-list">
+        {summary.recent.map((entry, index) => (
+          <div className="why-row" key={`${entry.at}-${index}`}>
+            <span className="why-time">{timeShort(entry.at)}</span>
+            <span className="why-text">
+              {whyLabel(entry)}
+              {entry.text && <span className="why-own"> „{entry.text}“</span>}
+            </span>
+            <span className="why-app">{entry.group || "App"}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function PartyLine({ minutes }: { minutes: number }) {
   if (minutes <= 0) return null;
   return (
@@ -110,13 +152,16 @@ function PartyLine({ minutes }: { minutes: number }) {
 function GuardStats({ onTrain }: { onTrain?: () => void }) {
   const { settings } = useApp();
   const [days, setDays] = useState<GuardDayStat[] | null>(null);
+  const [reasons, setReasons] = useState<WhyEntry[]>([]);
   const keys = useMemo(() => Array.from({ length: 14 }, (_, index) => daysAgo(13 - index)), []);
 
   useEffect(() => {
     let alive = true;
     const load = () => {
-      void guardStats().then((next) => {
-        if (alive) setDays(next);
+      void Promise.all([guardStats(), guardReasons()]).then(([next, why]) => {
+        if (!alive) return;
+        setDays(next);
+        setReasons(why);
       });
     };
     load();
@@ -133,10 +178,17 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
     return found
       ? {
           day: key,
-          earned: found.earned,
+          earned: found.earned + found.earnedAlt,
+          earnedTraining: found.earned,
+          earnedAlt: found.earnedAlt,
           used: found.used,
           apps: found.apps,
           allowed: found.allowed,
+          limit: found.limit,
+          carry: found.carry,
+          borrowed: found.borrowed,
+          debt: found.debt,
+          partyCredit: found.partyCredit,
           late: found.late,
           night: found.night,
           party: found.party,
@@ -200,6 +252,8 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
         <PartyLine minutes={partyWeek} />
       </section>
 
+      <WhySection entries={reasons} />
+
       <details className="card stat-days">
         <summary className="row-between">
           <span className="label">Pro Tag</span>
@@ -207,6 +261,17 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
         </summary>
         {[...thisWeek].reverse().map((day) => {
           const totals = dayTotals([day]);
+          const split = dayBreakdown({
+            limit: day.limit ?? 0,
+            earnedTraining: day.earnedTraining ?? day.earned,
+            earnedAlt: day.earnedAlt ?? 0,
+            borrowed: day.borrowed ?? 0,
+            carry: day.carry ?? 0,
+            debt: day.debt ?? 0,
+            partyCredit: day.partyCredit ?? 0,
+            used: day.used,
+            allowed: day.allowed,
+          });
           return (
             <div className="stat-day" key={day.day}>
               <div className="row-between stat-day-head">
@@ -221,6 +286,14 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
                 {day.party ? ` · ${day.party} Min Party` : ""}
                 {day.late ? ` · bis ${day.late}` : ""}
               </p>
+              <div className="day-split">
+                {split.parts.map((part) => (
+                  <span key={part.label}>
+                    {part.label} <b>{part.value}</b>
+                  </span>
+                ))}
+              </div>
+              <p className="day-sentence">{split.sentence}</p>
             </div>
           );
         })}

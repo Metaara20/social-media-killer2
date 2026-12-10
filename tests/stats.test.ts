@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   compareWeeks,
+  dayBreakdown,
   dayTotals,
   latestTime,
   nightsAfterMidnight,
@@ -63,6 +64,97 @@ describe("statistics", () => {
 
   test("without an earlier week there is no sentence at all", () => {
     expect(compareWeeks(60, 0, false)).toBe("");
+  });
+});
+
+describe("one day, in plain words", () => {
+  test("a Sunday with much use and little earned adds up", () => {
+    // 30 limit, 8 training, 2 learning, 15 borrowed, 12 debt from Saturday.
+    // Allowed: 30 + 8 + 2 + 15 − 12 = 43; 71 minutes used.
+    const split = dayBreakdown({
+      limit: 30,
+      earnedTraining: 8,
+      earnedAlt: 2,
+      borrowed: 15,
+      carry: 0,
+      debt: 12,
+      used: 71,
+      allowed: 43,
+    });
+    expect(split.allowed).toBe(43);
+    expect(split.rest).toBe(-28);
+    expect(split.over).toBe(28);
+    expect(split.gap).toBe(0);
+    expect(split.sentence).toBe(
+      "30 Limit + 8 Training + 2 Lernen + 15 geborgt − 12 Schulden von gestern = 43 erlaubt, 71 benutzt → 28 Minuten über dem Limit (15 geborgt).",
+    );
+  });
+
+  test("borrowed minutes and learning are not hidden any more", () => {
+    // The old screen showed only 8 earned and 71 used, so the day looked broken.
+    const split = dayBreakdown({
+      limit: 30,
+      earnedTraining: 8,
+      earnedAlt: 0,
+      borrowed: 15,
+      carry: 0,
+      debt: 0,
+      used: 30,
+      allowed: 53,
+    });
+    expect(split.parts).toContainEqual({ label: "Geborgt", value: 15 });
+    expect(split.parts).toContainEqual({ label: "Rest", value: 23 });
+    expect(split.sentence).toContain("15 geborgt");
+  });
+
+  test("a fresh day without a guard reading still has an allowance", () => {
+    const split = dayBreakdown({
+      limit: 30,
+      earnedTraining: 0,
+      earnedAlt: 0,
+      borrowed: 0,
+      carry: 7,
+      debt: 0,
+      used: 0,
+    });
+    expect(split.allowed).toBe(37);
+    expect(split.sentence).toBe("30 Limit + 7 Übertrag = 37 erlaubt, 0 benutzt → 37 Minuten übrig.");
+    expect(split.parts).toContainEqual({ label: "Rest", value: 37 });
+  });
+
+  test("party credit is a part of the day, not a gap", () => {
+    // A party lasted an hour, 20 minutes of it were really used. Only those
+    // 20 minutes came back as credit; the hour itself is not a second source.
+    const split = dayBreakdown({
+      limit: 30,
+      earnedTraining: 0,
+      earnedAlt: 0,
+      borrowed: 0,
+      carry: 0,
+      debt: 0,
+      partyCredit: 20,
+      used: 45,
+      allowed: 50,
+    });
+    expect(split.allowed).toBe(50);
+    expect(split.rest).toBe(5);
+    expect(split.gap).toBe(0);
+    expect(split.parts).toContainEqual({ label: "Party", value: 20 });
+    expect(split.sentence).toContain("20 Party");
+  });
+
+  test("an allowance that does not match the parts leaves a gap", () => {
+    const split = dayBreakdown({
+      limit: 30,
+      earnedTraining: 8,
+      earnedAlt: 0,
+      borrowed: 0,
+      carry: 0,
+      debt: 0,
+      used: 20,
+      allowed: 44,
+    });
+    expect(split.gap).toBe(6);
   });
 });
 

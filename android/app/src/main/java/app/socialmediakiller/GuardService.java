@@ -355,8 +355,11 @@ public class GuardService extends Service {
         int minutes = (int) Math.max(0, Math.min(720, measured));
         // Credit only usage that really happened while the party ran, capped
         // at the party itself: scrolling after the party stays normal usage.
-        int credit = Math.max(0, store.getInt("freeCredit", 0)) + Math.min(delta, Math.max(0, minutes));
-        recordParty(store, minutes);
+        int added = Math.min(delta, Math.max(0, minutes));
+        int credit = Math.max(0, store.getInt("freeCredit", 0)) + added;
+        // The statistics keep the credited minutes, not the party's length:
+        // 60 minutes of party with 20 minutes of use only credits 20.
+        recordParty(store, minutes, dayKey(), added);
         store.edit()
                 .putInt("freeCredit", credit)
                 .putLong("partyStart", 0)
@@ -367,15 +370,14 @@ public class GuardService extends Service {
         overlayDirty = true;
     }
 
-    private static void recordParty(SharedPreferences store, int minutes) {
-        recordParty(store, minutes, dayKey());
-    }
-
-    private static void recordParty(SharedPreferences store, int minutes, String day) {
+    private static void recordParty(SharedPreferences store, int minutes, String day, int credit) {
         try {
             JSONObject all = statsAll(store);
             JSONObject record = statsDay(all, day);
             record.put("party", Math.max(0, record.optInt("party", 0)) + Math.max(0, minutes));
+            if (credit > 0) {
+                record.put("partyCredit", Math.max(0, record.optInt("partyCredit", 0)) + credit);
+            }
             store.edit().putString("stats", all.toString()).apply();
         } catch (Exception ignored) {
             // statistics are nice, the party still works
@@ -877,7 +879,9 @@ public class GuardService extends Service {
         if (partyStart > 0 && partyEnd > 0) {
             long segmentEnd = Math.min(dayStart, partyEnd);
             if (segmentEnd > partyStart) {
-                recordParty(store, (int) Math.max(0, (segmentEnd - partyStart) / 60_000L), previousDayKey());
+                // The credit for a party is booked where the party ends; the
+                // part before midnight only keeps its minutes in the stats.
+                recordParty(store, (int) Math.max(0, (segmentEnd - partyStart) / 60_000L), previousDayKey(), 0);
             }
         }
         boolean partyWarned = partyContinues
@@ -1158,6 +1162,64 @@ public class GuardService extends Service {
         }
     }
 
+    /* ------------------------------------------------------------ why log */
+
+    /** At most this many reasons are kept; older ones fall off the start. */
+    private static final int WHY_MAX = 200;
+    /** A free text reason is cut at this length. */
+    private static final int WHY_TEXT_MAX = 140;
+
+    /**
+     * One answer to "Warum öffnest du …?": the chip, or the free text.
+     * Stored on the phone only, in the same store as the rest of the guard.
+     */
+    private void recordReason(String chip, String text, String groupName) {
+        String cleanChip = chip == null ? "" : chip.trim();
+        String cleanText = text == null ? "" : text.replaceAll("\\s+", " ").trim();
+        if (cleanText.length() > WHY_TEXT_MAX) cleanText = cleanText.substring(0, WHY_TEXT_MAX);
+        if (cleanChip.isEmpty() && cleanText.isEmpty()) return;
+        try {
+            JSONArray log = new JSONArray(prefs.getString("whyLog", "[]"));
+            JSONObject row = new JSONObject();
+            row.put("at", System.currentTimeMillis());
+            row.put("group", groupName == null ? "" : groupName);
+            row.put("chip", cleanChip);
+            row.put("text", cleanText);
+            log.put(row);
+            JSONArray kept = new JSONArray();
+            for (int index = Math.max(0, log.length() - WHY_MAX); index < log.length(); index++) {
+                kept.put(log.get(index));
+            }
+            prefs.edit().putString("whyLog", kept.toString()).apply();
+        } catch (Exception ignored) {
+            // a lost reason never breaks the pause
+        }
+    }
+
+    /** The stored reasons, oldest first, for the statistics screen. */
+    static JSObject whySnapshot(Context context) {
+        SharedPreferences store = prefs(context);
+        JSArray entries = new JSArray();
+        try {
+            JSONArray log = new JSONArray(store.getString("whyLog", "[]"));
+            for (int index = 0; index < log.length(); index++) {
+                JSONObject row = log.optJSONObject(index);
+                if (row == null) continue;
+                JSObject item = new JSObject();
+                item.put("at", row.optLong("at", 0));
+                item.put("group", row.optString("group", ""));
+                item.put("chip", row.optString("chip", ""));
+                item.put("text", row.optString("text", ""));
+                entries.put(item);
+            }
+        } catch (Exception ignored) {
+            // an empty list is better than a crash
+        }
+        JSObject result = new JSObject();
+        result.put("entries", entries);
+        return result;
+    }
+
     /** Counts one opening or one "doch nicht" for an app today. */
     private void recordStat(String pkg, String label, String field) {
         if (pkg == null || pkg.isEmpty()) return;
@@ -1190,15 +1252,31 @@ public class GuardService extends Service {
         }
     }
 
-    /** What the day allowed, for the streak and the weekly review. */
+    /**
+     * What the day allowed, plus the parts it was made of: limit, carry,
+     * borrows and debt. The statistics screen reads them back so one day can
+     * be explained in one line instead of guessing.
+     */
     private void recordAllowed(List<BudgetRow> rows) {
         int allowed = 0;
         for (BudgetRow row : rows) allowed += Math.max(0, row.allowed);
+        int limit = totalLimits(prefs);
+        int carry = Math.max(0, prefs.getInt("carry", 0));
+        int borrowed = Math.max(0, prefs.getInt("borrowTotal", 0));
+        int debt = Math.max(0, prefs.getInt("debtCarry", 0));
         try {
             JSONObject all = statsAll(prefs);
             JSONObject day = statsDay(all, dayKey());
-            if (day.optInt("allowed", -1) == allowed) return;
+            if (day.optInt("allowed", -1) == allowed
+                    && day.optInt("limit", -1) == limit
+                    && day.optInt("carry", -1) == carry
+                    && day.optInt("borrowed", -1) == borrowed
+                    && day.optInt("debt", -1) == debt) return;
             day.put("allowed", Math.max(0, allowed));
+            day.put("limit", Math.max(0, limit));
+            day.put("carry", carry);
+            day.put("borrowed", borrowed);
+            day.put("debt", debt);
             prefs.edit().putString("stats", all.toString()).apply();
         } catch (Exception ignored) {
             // a statistic is never worth a tick
@@ -1277,14 +1355,26 @@ public class GuardService extends Service {
             JSArray apps = new JSArray();
             int used = 0;
             int earned = 0;
+            int earnedAlt = 0;
             int allowed = 0;
+            int limit = 0;
+            int carry = 0;
+            int borrowed = 0;
+            int partyCredit = 0;
+            int debt = 0;
             int night = 0;
             int party = 0;
             String late = "";
             if (raw != null) {
                 used = Math.max(0, raw.optInt("used", 0));
                 earned = Math.max(0, raw.optInt("earned", 0));
+                earnedAlt = Math.max(0, raw.optInt("altMinutes", 0));
                 allowed = Math.max(0, raw.optInt("allowed", 0));
+                limit = Math.max(0, raw.optInt("limit", 0));
+                carry = Math.max(0, raw.optInt("carry", 0));
+                borrowed = Math.max(0, raw.optInt("borrowed", 0));
+                partyCredit = Math.max(0, raw.optInt("partyCredit", 0));
+                debt = Math.max(0, raw.optInt("debt", 0));
                 night = Math.max(0, raw.optInt("night", 0));
                 party = Math.max(0, raw.optInt("party", 0));
                 late = raw.optString("late", "");
@@ -1317,8 +1407,14 @@ public class GuardService extends Service {
             JSObject day = new JSObject();
             day.put("day", key);
             day.put("earned", earned);
+            day.put("earnedAlt", earnedAlt);
             day.put("used", used);
             day.put("allowed", allowed);
+            day.put("limit", limit);
+            day.put("carry", carry);
+            day.put("borrowed", borrowed);
+            day.put("partyCredit", partyCredit);
+            day.put("debt", debt);
             day.put("late", late);
             day.put("night", night);
             day.put("party", party);
@@ -2949,6 +3045,7 @@ public class GuardService extends Service {
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             chipParams.rightMargin = dp(6);
             item.setOnClickListener(v -> {
+                recordReason(chip[0], "", group.name);
                 int minutes = Integer.parseInt(chip[1]);
                 if (minutes <= 0) {
                     showAlternativeOverlay(group);
@@ -2977,6 +3074,16 @@ public class GuardService extends Service {
         own.setTextColor(Color.WHITE);
         own.setTextSize(16);
         own.setSingleLine(true);
+        own.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(WHY_TEXT_MAX)});
+
+        // Writing must be possible: the old field unlocked after three letters,
+        // so nobody could finish a sentence. "Weiter" saves the reason and
+        // unlocks the app; it is active from three letters.
+        final Button ownGo = outlineButton("Weiter", Color.parseColor("#C8FA4B"));
+        ownGo.setTextSize(15);
+        ownGo.setEnabled(false);
+        ownGo.setAlpha(0.4f);
         own.addTextChangedListener(new android.text.TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
@@ -2984,17 +3091,34 @@ public class GuardService extends Service {
 
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
-                if (s != null && s.toString().trim().length() > 2) unlock.run();
+                boolean ready = s != null && s.toString().trim().length() >= 3;
+                ownGo.setEnabled(ready);
+                ownGo.setAlpha(ready ? 1f : 0.4f);
             }
 
             @Override
             public void afterTextChanged(android.text.Editable s) {
             }
         });
-        LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(
+        ownGo.setOnClickListener(v -> {
+            recordReason("", own.getText().toString(), group.name);
+            unlock.run();
+        });
+
+        LinearLayout ownRow = new LinearLayout(this);
+        ownRow.setOrientation(LinearLayout.HORIZONTAL);
+        ownRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ownRow.addView(own, ownParams);
+        LinearLayout.LayoutParams goParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(46));
+        goParams.leftMargin = dp(8);
+        ownRow.addView(ownGo, goParams);
+        LinearLayout.LayoutParams ownRowParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ownParams.topMargin = dp(14);
-        content.addView(own, ownParams);
+        ownRowParams.topMargin = dp(14);
+        content.addView(ownRow, ownRowParams);
 
         String why = prefs.getString("reason", "");
         if (!why.isEmpty()) {

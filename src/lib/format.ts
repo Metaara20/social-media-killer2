@@ -5,6 +5,13 @@ export function mmss(ms: number): string {
   return `${m}:${`${s}`.padStart(2, "0")}`;
 }
 
+/** "18:42" — the clock time of a moment. */
+export function timeShort(ms: number): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${`${date.getHours()}`.padStart(2, "0")}:${`${date.getMinutes()}`.padStart(2, "0")}`;
+}
+
 export function fmtMinutes(minutes: number): string {
   const rounded = Math.round(minutes);
   if (Math.abs(rounded) < 60) return `${rounded}`;

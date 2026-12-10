@@ -76,12 +76,33 @@ export interface GuardAppStat {
   used: number;
 }
 
+/** One stored reason from the question "Warum öffnest du …?". */
+export interface GuardReason {
+  at: number;
+  group: string;
+  chip: string;
+  text: string;
+}
+
 export interface GuardDayStat {
   day: string;
+  /** Minutes earned by training. */
   earned: number;
+  /** Minutes earned by learning, maths or mail. */
+  earnedAlt: number;
   used: number;
   apps: GuardAppStat[];
   allowed: number;
+  /** Sum of the group limits that day. */
+  limit: number;
+  /** Minutes carried over from yesterday. */
+  carry: number;
+  /** Minutes borrowed that day. */
+  borrowed: number;
+  /** Minutes a finished party was credited back that day. */
+  partyCredit: number;
+  /** Debt from yesterday that came off that day. */
+  debt: number;
   /** Latest clock time a watched app was in front. */
   late: string;
   /** 1 when a watched app was used between midnight and five. */
@@ -138,6 +159,7 @@ interface GuardApi {
   refresh(): Promise<void>;
   resetAccount(): Promise<void>;
   stats(): Promise<{ days: GuardDayStat[] }>;
+  reasons(): Promise<{ entries: GuardReason[] }>;
   lockImage(): Promise<{ custom: boolean }>;
   pickLockImage(): Promise<{ custom: boolean }>;
   clearLockImage(): Promise<void>;
@@ -272,6 +294,7 @@ export async function guardStats(): Promise<GuardDayStat[]> {
     return days.map((day) => ({
       day: `${day?.day ?? ""}`,
       earned: num(day?.earned),
+      earnedAlt: num(day?.earnedAlt),
       used: num(day?.used),
       apps: Array.isArray(day?.apps)
         ? day.apps.map((app) => ({
@@ -283,10 +306,37 @@ export async function guardStats(): Promise<GuardDayStat[]> {
           }))
         : [],
       allowed: num(day?.allowed),
+      limit: num(day?.limit),
+      carry: num(day?.carry),
+      borrowed: num(day?.borrowed),
+      partyCredit: num(day?.partyCredit),
+      debt: num(day?.debt),
       late: `${day?.late ?? ""}`,
       night: num(day?.night),
       party: num(day?.party),
     }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The stored reasons, oldest first. The guard keeps at most 200 entries and
+ * cuts each text to 140 characters; the app only reads them.
+ */
+export async function guardReasons(): Promise<GuardReason[]> {
+  if (!isNativeApp()) return [];
+  try {
+    const raw = (await Guard.reasons()) as { entries?: GuardReason[] } | null;
+    const rows = Array.isArray(raw?.entries) ? raw.entries : [];
+    return rows
+      .map((entry) => ({
+        at: num(entry?.at),
+        group: `${entry?.group ?? ""}`,
+        chip: `${entry?.chip ?? ""}`,
+        text: `${entry?.text ?? ""}`,
+      }))
+      .filter((entry) => entry.at > 0 && (entry.chip || entry.text));
   } catch {
     return [];
   }
