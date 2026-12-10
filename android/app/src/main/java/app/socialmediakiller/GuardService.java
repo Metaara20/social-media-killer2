@@ -172,7 +172,10 @@ public class GuardService extends Service {
                                   int schoolEnd, int schoolEndMinute,
                                   boolean intentLimit, String reason,
                                   String vocab, int altBonus, String learnVocab, String learnOptions,
-                                  int learnTtsRatePct, boolean learnVocabAlt) {
+                                  int learnTtsRatePct, boolean learnVocabAlt,
+                                  String mathKinds, String mathDifficulty, int mathSeconds,
+                                  int mathPerCorrect, int mathMaxMinutes,
+                                  int borrowWaitSeconds, String afterBreath) {
         SharedPreferences store = prefs(context);
         // Also rolling over here: a config that arrives after midnight must
         // still remember yesterday's borrows before it replaces the numbers.
@@ -209,6 +212,13 @@ public class GuardService extends Service {
                 .putString("learnOptions", learnOptions == null ? "[]" : learnOptions)
                 .putInt("learnTtsRate", Math.max(60, Math.min(100, learnTtsRatePct)))
                 .putBoolean("learnVocabAlt", learnVocabAlt)
+                .putString("mathKinds", mathKinds == null ? "[]" : mathKinds)
+                .putString("mathDifficulty", mathDifficulty == null ? "normal" : mathDifficulty)
+                .putInt("mathSeconds", Math.max(30, Math.min(180, mathSeconds)))
+                .putInt("mathPerCorrect", Math.max(1, Math.min(20, mathPerCorrect)))
+                .putInt("mathMaxMinutes", Math.max(0, Math.min(60, mathMaxMinutes)))
+                .putInt("borrowWaitSeconds", Math.max(0, Math.min(120, borrowWaitSeconds)))
+                .putString("afterBreath", afterBreath == null ? "auto" : afterBreath)
                 .apply();
         // A rep that just paid the debt must clear the lock at once.
         overlayDirty = true;
@@ -298,6 +308,7 @@ public class GuardService extends Service {
             addReported(reported, dayKey(), minutes);
             store.edit()
                     .putInt("borrowTotal", borrowed + minutes)
+                    .putInt("borrowCount", Math.max(0, store.getInt("borrowCount", 0)) + 1)
                     .putString("reportedByDay", reported.toString())
                     .apply();
             overlayDirty = true;
@@ -896,6 +907,8 @@ public class GuardService extends Service {
                 .putInt("carry", carry)
                 .putInt("dayLeft", 0)
                 .putInt("freeCredit", 0)
+                .putInt("mathCredit", 0)
+                .putInt("borrowCount", 0)
                 // Midnight starts the pause stage at the base again.
                 .putInt("breathStage", 0)
                 .putString("breathLastDay", today)
@@ -1605,7 +1618,7 @@ public class GuardService extends Service {
             int every = prefs.getInt("breakEvery", 0);
             if (every > 0 && now - lastBreakAt >= every * 60_000L) {
                 lastBreakAt = now;
-                showBreathOverlay();
+                showBreathOverlay(group);
             } else if (left <= 1 && !hintOneShown) {
                 hintOneShown = true;
                 showHint("Noch 1 Minute");
@@ -2026,21 +2039,18 @@ public class GuardService extends Service {
      * keeps only the breath: a card there must not lift the lock.
      */
     private void addAlternatives(LinearLayout content, Group group, String reason) {
-        TextView label = text("Statt scrollen", 12, Color.parseColor("#9A9AA4"), true);
-        label.setGravity(Gravity.START);
-        label.setPadding(0, dp(18), 0, dp(6));
-        content.addView(label);
-
         boolean windowLock = reason != null;
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        if (!windowLock) {
-            addAltButton(row, "📚 Vokabeln", () -> showVocabOverlay(group));
-            addAltButton(row, "✅ Notion", () -> openNotion());
+        if (windowLock) {
+            // A night or school window keeps only the breath; no minutes can be
+            // earned there, so a choice screen would be a dead end.
+            TextView air = text("💧 Atmen", 13, Color.parseColor("#B9B9C2"), false);
+            air.setPadding(0, dp(16), 0, dp(4));
+            air.setOnClickListener(v -> awardAlternative(0, "breath", group));
+            content.addView(air, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            return;
         }
-        addAltButton(row, "💧 Atmen", () -> awardAlternative(0, "breath", group));
-        content.addView(row, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        addFullAltButton(content, "⏱ Zeit zurückholen", () -> showAlternativeOverlay(group));
     }
 
     /** 23:00, 7:30 — a window's edge as text. */
@@ -2068,6 +2078,244 @@ public class GuardService extends Service {
         content.addView(view, params);
     }
 
+    /* ----------------------------------------------------------- math game */
+
+    /** "15 Min borgen" with the wait that starts at the third borrow of the day. */
+    private void borrowWithWait(final Button view, final Group group) {
+        int wait = Math.max(0, Math.min(120, prefs.getInt("borrowWaitSeconds", 10)));
+        int count = Math.max(0, prefs.getInt("borrowCount", 0));
+        if (count < 2 || wait <= 0) {
+            if (borrow(this, BORROW_MINUTES)) {
+                removeOverlay();
+                Toast.makeText(this, BORROW_MINUTES + " Min geliehen – fehlen morgen",
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Schuldenlimit erreicht", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        view.setEnabled(false);
+        final int[] left = {wait};
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (left[0] <= 0) {
+                if (borrow(this, BORROW_MINUTES)) {
+                    removeOverlay();
+                    Toast.makeText(this, BORROW_MINUTES + " Min geliehen – fehlen morgen",
+                            Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+            view.setText("Noch " + left[0] + " s · " + BORROW_MINUTES + " Min borgen");
+            left[0] -= 1;
+            overlayHandler.postDelayed(tick[0], 1000L);
+        };
+        tick[0].run();
+    }
+
+    /** 3 – 2 – 1 before a round, so the first task is not missed. */
+    private void showMathOverlay(Group group) {
+        showMathCountdown(group, 3);
+    }
+
+    private void showMathCountdown(final Group group, final int left) {
+        removeOverlay();
+        vibrateSoft();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.addView(text("Kopfrechnen", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text(left > 0 ? String.valueOf(left) : "Los", left > 0 ? 92 : 62,
+                Color.parseColor("#C8FA4B"), true));
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "math", group == null ? null : group.id);
+        overlayHandler.postDelayed(() -> {
+            if (!"math".equals(overlayKind)) return;
+            if (left > 0) showMathCountdown(group, left - 1);
+            else startMathRound(group);
+        }, left > 0 ? 800L : 450L);
+    }
+
+    /** One task: text and answer, inside the chosen kinds and difficulty. */
+    private String[] mathTask() {
+        String[] kinds = {"plus", "minus", "times", "divide"};
+        try {
+            JSONArray raw = new JSONArray(prefs.getString("mathKinds", "[]"));
+            List<String> chosen = new ArrayList<>();
+            for (int index = 0; index < raw.length(); index++) {
+                String kind = raw.optString(index, "");
+                if (kind.equals("plus") || kind.equals("minus") || kind.equals("times") || kind.equals("divide")) {
+                    chosen.add(kind);
+                }
+            }
+            if (!chosen.isEmpty()) kinds = chosen.toArray(new String[0]);
+        } catch (Exception ignored) {
+            // the default four kinds are fine
+        }
+        String difficulty = prefs.getString("mathDifficulty", "normal");
+        int sum = "easy".equals(difficulty) ? 50 : "hard".equals(difficulty) ? 500 : 100;
+        int factor = "easy".equals(difficulty) ? 10 : "hard".equals(difficulty) ? 20 : 12;
+        java.util.Random rng = new java.util.Random();
+        String kind = kinds[rng.nextInt(kinds.length)];
+        if ("times".equals(kind)) {
+            int a = 1 + rng.nextInt(factor);
+            int b = 1 + rng.nextInt(factor);
+            return new String[]{a + " × " + b, String.valueOf(a * b)};
+        }
+        if ("divide".equals(kind)) {
+            int divisor = 2 + rng.nextInt(Math.max(2, factor - 1));
+            int quotient = 1 + rng.nextInt(factor);
+            return new String[]{(divisor * quotient) + " ÷ " + divisor, String.valueOf(quotient)};
+        }
+        int a = 1 + rng.nextInt(Math.max(2, sum - 1));
+        if ("minus".equals(kind)) {
+            int b = 1 + rng.nextInt(sum);
+            int big = Math.max(a, b);
+            int small = Math.min(a, b);
+            return new String[]{big + " − " + small, String.valueOf(big - small)};
+        }
+        // The sum itself stays inside the range, not just each number.
+        int b = 1 + rng.nextInt(Math.max(1, sum - a));
+        return new String[]{a + " + " + b, String.valueOf(a + b)};
+    }
+
+    /** One minute for the maths game, never above the daily cap. */
+    private boolean awardMathMinute(int cap) {
+        int used = Math.max(0, prefs.getInt("mathCredit", 0));
+        if (used >= Math.max(0, cap)) return false;
+        prefs.edit()
+                .putInt("mathCredit", used + 1)
+                .putInt("freeCredit", Math.max(0, prefs.getInt("freeCredit", 0)) + 1)
+                .apply();
+        recordAlternative("math", 1);
+        overlayDirty = true;
+        return true;
+    }
+
+    private void startMathRound(final Group group) {
+        removeOverlay();
+        final int per = Math.max(1, prefs.getInt("mathPerCorrect", 8));
+        final int cap = Math.max(0, prefs.getInt("mathMaxMinutes", 15));
+        final int length = Math.max(30, prefs.getInt("mathSeconds", 120));
+        final long endAt = System.currentTimeMillis() + length * 1000L;
+        final int[] right = {0};
+        final int[] minutes = {0};
+        final boolean[] busy = {false};
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Kopfrechnen", 13, Color.parseColor("#9A9AA4"), false));
+        final TextView timer = text(String.valueOf(length), 34, Color.parseColor("#C8FA4B"), true);
+        content.addView(timer);
+        final TextView score = text("0 richtig", 14, Color.parseColor("#9A9AA4"), false);
+        content.addView(score);
+        final TextView task = text("", 52, Color.WHITE, true);
+        task.setPadding(0, dp(22), 0, dp(16));
+        content.addView(task);
+
+        final EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setGravity(Gravity.CENTER);
+        input.setTextSize(30);
+        input.setTextColor(Color.parseColor("#C8FA4B"));
+        input.setHint("Antwort");
+        input.setHintTextColor(Color.parseColor("#6E6E78"));
+        input.setSingleLine(true);
+        content.addView(input, new LinearLayout.LayoutParams(dp(230), dp(62)));
+
+        TextView quit = text("Aufhören", 13, Color.parseColor("#B9B9C2"), false);
+        quit.setPadding(0, dp(18), 0, 0);
+        quit.setOnClickListener(v -> finishMathRound(group, right[0], minutes[0]));
+        content.addView(quit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final Runnable[] next = new Runnable[1];
+        next[0] = () -> {
+            String[] item = mathTask();
+            task.setText(item[0]);
+            task.setTag(item[1]);
+            busy[0] = true;
+            input.setText("");
+            busy[0] = false;
+        };
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (busy[0] || s == null) return;
+                Object answer = task.getTag();
+                String typed = s.toString().trim();
+                if (answer == null || typed.isEmpty()) return;
+                if (!typed.equals(answer.toString())) return;
+                right[0] += 1;
+                score.setText(right[0] + " richtig");
+                if (right[0] % per == 0 && awardMathMinute(cap)) minutes[0] += 1;
+                next[0].run();
+            }
+        });
+
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!"math".equals(overlayKind)) return;
+            long left = Math.max(0, endAt - System.currentTimeMillis());
+            timer.setText(String.valueOf((left + 999) / 1000));
+            if (left <= 0) {
+                finishMathRound(group, right[0], minutes[0]);
+                return;
+            }
+            overlayHandler.postDelayed(tick[0], 500L);
+        };
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "math", group == null ? null : group.id, true);
+        next[0].run();
+        tick[0].run();
+        input.requestFocus();
+    }
+
+    private void finishMathRound(final Group group, int correct, int minutes) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Zeit um", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text(correct + " richtig", 42, Color.WHITE, true));
+        content.addView(text(minutes > 0 ? "+" + minutes + " Min" : "keine Minuten", 22,
+                Color.parseColor("#C8FA4B"), true));
+
+        addFullAltButton(content, "Noch eine Runde", () -> showMathOverlay(group));
+        TextView done = text("Weiter", 14, Color.parseColor("#B9B9C2"), false);
+        done.setPadding(0, dp(18), 0, dp(4));
+        done.setOnClickListener(v -> {
+            removeOverlay();
+            lastPauseAt = System.currentTimeMillis();
+            refresh(this);
+        });
+        content.addView(done, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "alternative", group == null ? null : group.id);
+    }
+
     /** The "bored" answer: things to do instead of scrolling. */
     private void showAlternativeOverlay(Group group) {
         removeOverlay();
@@ -2080,19 +2328,48 @@ public class GuardService extends Service {
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
 
-        content.addView(text("Statt scrollen", 28, Color.WHITE, true));
-        TextView sub = text("Fünf kleine Dinge, die sich besser anfühlen als weiterzuscrollen.", 14,
+        content.addView(text("Zeit zurückholen", 28, Color.WHITE, true));
+        TextView sub = text("Jeder Weg gibt dir Minuten. „Doch nicht“ ist immer da.", 14,
                 Color.parseColor("#9A9AA4"), false);
         sub.setPadding(0, dp(10), 0, dp(8));
         content.addView(sub);
 
-        addFullAltButton(content, "📚 5 Vokabeln lernen", () -> showVocabOverlay(group));
-        addFullAltButton(content, "✅ Notion-Aufgabe erledigen", () -> openNotion());
-        addFullAltButton(content, "💧 Wasser trinken · 10 Atemzüge", () -> awardAlternative(0, "breath", group));
+        addFullAltButton(content, "📚 Vietnamesisch · 3 Karten", () -> showVocabOverlay(group));
+        int seconds = Math.max(30, prefs.getInt("mathSeconds", 120));
+        addFullAltButton(content, "🧮 Kopfrechnen · " + Math.max(1, seconds / 60) + " Min",
+                () -> showMathOverlay(group));
         addFullAltButton(content, "💪 Trainieren", () -> {
             requestTab(this, "train");
             openApp();
         });
+
+        int maxDebt = Math.max(0, prefs.getInt("maxDebt", 90));
+        int borrowed = Math.max(0, prefs.getInt("borrowTotal", 0));
+        boolean canBorrow = borrowed + BORROW_MINUTES <= maxDebt;
+        final Button borrowButton = outlineButton(
+                canBorrow ? "⏳ " + BORROW_MINUTES + " Min borgen" : "Schuldenlimit erreicht",
+                canBorrow ? Color.parseColor("#F2F2F5") : Color.parseColor("#6E6E78"));
+        borrowButton.setTextSize(15);
+        borrowButton.setEnabled(canBorrow);
+        borrowButton.setAlpha(canBorrow ? 1f : 0.5f);
+        borrowButton.setOnClickListener(v -> borrowWithWait(borrowButton, group));
+        LinearLayout.LayoutParams borrowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        borrowParams.topMargin = dp(10);
+        content.addView(borrowButton, borrowParams);
+
+        TextView debt = text(canBorrow
+                        ? "Heute schon " + borrowed + " von " + maxDebt + " Min geborgt."
+                        : "Du hast heute schon " + borrowed + " Minuten geborgt.",
+                12, Color.parseColor("#9A9AA4"), false);
+        debt.setPadding(0, dp(6), 0, 0);
+        content.addView(debt);
+
+        TextView air = text("💧 Atmen", 13, Color.parseColor("#B9B9C2"), false);
+        air.setPadding(0, dp(14), 0, dp(2));
+        air.setOnClickListener(v -> awardAlternative(0, "breath", group));
+        content.addView(air, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView back = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
         back.setPadding(0, dp(20), 0, dp(6));
@@ -2504,13 +2781,21 @@ public class GuardService extends Service {
         }
     }
 
+    /** True when the choice comes right after the breathing pause. */
+    private boolean askTaskAfterBreath() {
+        String choice = prefs.getString("afterBreath", "auto");
+        if ("direct".equals(choice)) return false;
+        if ("task".equals(choice)) return true;
+        return prefs.getInt("dayLeft", 0) < 10;
+    }
+
     /**
      * The breathing pause during use. Inhale and exhale, the seconds run down,
      * and "Weiterschauen" only works when it is over. It raises the shared
      * stage, so the next pause is one step longer. "Ich hör auf" keeps the
      * stage as it is.
      */
-    private void showBreathOverlay() {
+    private void showBreathOverlay(final Group group) {
         removeOverlay();
         pauseVideoOnce();
 
@@ -2551,6 +2836,12 @@ public class GuardService extends Service {
         keep.setPadding(0, dp(20), 0, dp(6));
         keep.setOnClickListener(v -> {
             raiseBreathStage(stage);
+            // After the breath, the choice can come first. On "auto" it does
+            // when less than ten minutes are left.
+            if (askTaskAfterBreath()) {
+                showAlternativeOverlay(group);
+                return;
+            }
             removeOverlay();
             lastBreakAt = System.currentTimeMillis();
         });

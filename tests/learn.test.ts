@@ -274,9 +274,9 @@ describe("the three lock-screen words", () => {
 });
 
 describe("the course data", () => {
-  test("about 250 unique items, each with Vietnamese, German and a tone hint", () => {
-    expect(VI_ITEMS.length).toBeGreaterThanOrEqual(240);
-    expect(VI_ITEMS.length).toBeLessThanOrEqual(260);
+  test("about 340 unique items, each with Vietnamese, German and a tone hint", () => {
+    expect(VI_ITEMS.length).toBeGreaterThanOrEqual(320);
+    expect(VI_ITEMS.length).toBeLessThanOrEqual(360);
     expect(new Set(VI_ITEMS.map((item) => item.id)).size).toBe(VI_ITEMS.length);
     for (const item of VI_ITEMS) {
       expect(item.id.length).toBeGreaterThan(0);

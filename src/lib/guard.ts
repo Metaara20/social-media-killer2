@@ -146,6 +146,13 @@ interface GuardApi {
     learnOptions: string;
     learnTtsRate: number;
     learnVocabAlt: boolean;
+    mathKinds: string;
+    mathDifficulty: string;
+    mathSeconds: number;
+    mathPerCorrect: number;
+    mathMaxMinutes: number;
+    borrowWaitSeconds: number;
+    afterBreath: string;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -269,6 +276,13 @@ export async function configureGuard(
     learnOptions: JSON.stringify(settings.learnVocabAlt ? learn.options.slice(0, 12) : []),
     learnTtsRate: settings.learnTtsRate,
     learnVocabAlt: settings.learnVocabAlt,
+    mathKinds: JSON.stringify(settings.mathKinds),
+    mathDifficulty: settings.mathDifficulty,
+    mathSeconds: settings.mathSeconds,
+    mathPerCorrect: settings.mathPerCorrect,
+    mathMaxMinutes: settings.mathMaxMinutes,
+    borrowWaitSeconds: settings.borrowWaitSeconds,
+    afterBreath: settings.afterBreath,
   }).catch(() => undefined);
 }
 

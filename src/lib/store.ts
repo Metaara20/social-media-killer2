@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { canStartParty, dayKeyOf, partyEndsAt, partyOverlapMinutes } from "./party";
 import { LEARN_BOX_MAX, gradeItem, learnStreak } from "./learn";
+import type { MathDifficulty, MathKind } from "./math";
 import type {
   ActivityId,
+  AfterBreath,
   AppGroup,
   AppState,
   DayRecord,
@@ -55,6 +57,13 @@ export const DEFAULT_SETTINGS: Settings = {
   learnReminderHour: 19,
   learnTtsRate: 0.8,
   learnVocabAlt: true,
+  mathKinds: ["plus", "minus", "times", "divide"],
+  mathDifficulty: "normal",
+  mathSeconds: 120,
+  mathPerCorrect: 8,
+  mathMaxMinutes: 15,
+  borrowWaitSeconds: 10,
+  afterBreath: "auto",
   groups: [
     {
       id: "social",
@@ -290,6 +299,23 @@ export function parseState(raw: string | null): AppState {
           return Math.min(1, Math.max(0.6, Number.isFinite(rate) ? rate : base.settings.learnTtsRate));
         })(),
         learnVocabAlt: settings.learnVocabAlt !== false,
+        mathKinds: Array.isArray(settings.mathKinds)
+          ? [...new Set(settings.mathKinds.filter((kind): kind is MathKind =>
+              kind === "plus" || kind === "minus" || kind === "times" || kind === "divide",
+            ))]
+          : [...base.settings.mathKinds],
+        mathDifficulty:
+          settings.mathDifficulty === "easy" || settings.mathDifficulty === "hard"
+            ? settings.mathDifficulty
+            : "normal",
+        mathSeconds: Math.min(180, Math.max(60, clampNum(settings.mathSeconds, base.settings.mathSeconds, 60, 180))),
+        mathPerCorrect: clampNum(settings.mathPerCorrect, base.settings.mathPerCorrect, 1, 20),
+        mathMaxMinutes: clampNum(settings.mathMaxMinutes, base.settings.mathMaxMinutes, 0, 60),
+        borrowWaitSeconds: clampNum(settings.borrowWaitSeconds, base.settings.borrowWaitSeconds, 0, 120),
+        afterBreath:
+          settings.afterBreath === "direct" || settings.afterBreath === "task"
+            ? settings.afterBreath
+            : "auto",
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -497,6 +523,13 @@ export interface SettingsPatch {
   learnReminderHour?: number;
   learnTtsRate?: number;
   learnVocabAlt?: boolean;
+  mathKinds?: MathKind[];
+  mathDifficulty?: MathDifficulty;
+  mathSeconds?: number;
+  mathPerCorrect?: number;
+  mathMaxMinutes?: number;
+  borrowWaitSeconds?: number;
+  afterBreath?: AfterBreath;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }

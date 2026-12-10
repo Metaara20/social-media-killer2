@@ -1,4 +1,9 @@
+import type { MathDifficulty, MathKind } from "./math";
+
 export type ActivityId = "pushup" | "squat" | "pullup";
+
+/** What follows a finished breathing pause. "auto" decides from the minutes left. */
+export type AfterBreath = "auto" | "direct" | "task";
 
 /** How far a push-up has to go before it counts. */
 export type PushupDepth = "easy" | "normal" | "strict";
@@ -120,6 +125,19 @@ export interface Settings {
   learnTtsRate: number;
   /** The lock-screen vocabulary alternative uses three due items. */
   learnVocabAlt: boolean;
+  /** Mental arithmetic: the kinds that may appear. */
+  mathKinds: MathKind[];
+  mathDifficulty: MathDifficulty;
+  /** Length of one round in seconds: 60, 120 or 180. */
+  mathSeconds: number;
+  /** Correct answers that pay one minute. */
+  mathPerCorrect: number;
+  /** Minutes a day the maths game may credit. */
+  mathMaxMinutes: number;
+  /** Seconds to wait before a borrow from the third one of the day on. */
+  borrowWaitSeconds: number;
+  /** After the breathing pause: decide at once, or do a task first. */
+  afterBreath: AfterBreath;
 }
 
 /** One Vietnamese item in the Leitner system. */

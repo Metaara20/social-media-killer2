@@ -159,6 +159,13 @@ public class GuardPlugin extends Plugin {
         String learnOptions = call.getString("learnOptions", "[]");
         Integer learnTtsRate = call.getInt("learnTtsRate");
         Boolean learnVocabAlt = call.getBoolean("learnVocabAlt");
+        String mathKinds = call.getString("mathKinds", "[]");
+        String mathDifficulty = call.getString("mathDifficulty", "normal");
+        Integer mathSeconds = call.getInt("mathSeconds");
+        Integer mathPerCorrect = call.getInt("mathPerCorrect");
+        Integer mathMaxMinutes = call.getInt("mathMaxMinutes");
+        Integer borrowWaitSeconds = call.getInt("borrowWaitSeconds");
+        String afterBreath = call.getString("afterBreath", "auto");
 
         GuardService.saveConfig(
                 getContext(),
@@ -191,7 +198,14 @@ public class GuardPlugin extends Plugin {
                 learnVocab,
                 learnOptions,
                 learnTtsRate == null ? 80 : learnTtsRate,
-                learnVocabAlt != null && learnVocabAlt);
+                learnVocabAlt != null && learnVocabAlt,
+                mathKinds,
+                mathDifficulty,
+                mathSeconds == null ? 120 : mathSeconds,
+                mathPerCorrect == null ? 8 : mathPerCorrect,
+                mathMaxMinutes == null ? 15 : mathMaxMinutes,
+                borrowWaitSeconds == null ? 10 : borrowWaitSeconds,
+                afterBreath);
         call.resolve();
     }
 
