@@ -263,16 +263,25 @@ export default function App() {
         {TABS.map((item) => (
           <button
             key={item.id}
+            type="button"
             className={`nav-btn ${tab === item.id ? "active" : ""}`}
             onClick={() => setTab(item.id)}
+            aria-label={item.label}
             aria-current={tab === item.id ? "page" : undefined}
           >
             <span className="nav-ico" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
                 <path d={item.path} />
               </svg>
             </span>
-            {item.label}
+            <span className="nav-label">{item.label}</span>
           </button>
         ))}
       </nav>

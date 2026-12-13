@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -132,6 +133,10 @@ public class GuardService extends Service {
     private String statsJson = "";
     /** The last shade line, so the notification is only rebuilt when it changes. */
     private String notificationKey = "";
+    /** The 700 ms check after the last digit of a longer answer. */
+    private Runnable pendingCheck = null;
+    /** Orientation the current overlay was built for. */
+    private int overlayOrientation = 0;
 
     /** One set of apps with one daily limit. */
     private static final class Group {
@@ -175,7 +180,10 @@ public class GuardService extends Service {
                                   int learnTtsRatePct, boolean learnVocabAlt,
                                   String mathKinds, String mathDifficulty, int mathSeconds,
                                   int mathPerCorrect, int mathMaxMinutes,
-                                  int borrowWaitSeconds, String afterBreath) {
+                                  int borrowWaitSeconds, String afterBreath,
+                                  int sessionMinutes, boolean whyEnabled,
+                                  boolean mathRepeatWrong, String gmailClientId,
+                                  int mailCount, String mailFilter) {
         SharedPreferences store = prefs(context);
         // Also rolling over here: a config that arrives after midnight must
         // still remember yesterday's borrows before it replaces the numbers.
@@ -219,7 +227,14 @@ public class GuardService extends Service {
                 .putInt("mathMaxMinutes", Math.max(0, Math.min(60, mathMaxMinutes)))
                 .putInt("borrowWaitSeconds", Math.max(0, Math.min(120, borrowWaitSeconds)))
                 .putString("afterBreath", afterBreath == null ? "auto" : afterBreath)
+                .putInt("sessionMinutes", Math.max(1, Math.min(120, sessionMinutes)))
+                .putBoolean("whyEnabled", whyEnabled)
+                .putBoolean("mathRepeatWrong", mathRepeatWrong)
+                .putInt("mailCount", Math.max(3, Math.min(10, mailCount)))
+                .putString("mailFilter", mailFilter == null ? "inbox" : mailFilter)
                 .apply();
+        // The one place that knows whether a client ID exists.
+        GmailAuth.setClientId(context, gmailClientId);
         // A rep that just paid the debt must clear the lock at once.
         overlayDirty = true;
         recordEarned(store, bonus);
@@ -585,6 +600,15 @@ public class GuardService extends Service {
         result.put("streak", Math.max(0, store.getInt("streakCount", 0)));
         result.put("streakBest", Math.max(0, store.getInt("streakBest", 0)));
         result.put("goalMet", store.getBoolean("streakUnder", false));
+        result.put("gateStep", store.getString("gateStep", ""));
+        result.put("flow", flowLine(store));
+        result.put("sessionMinutes", Math.max(1, store.getInt("sessionMinutes", 10)));
+        result.put("whyEnabled", store.getBoolean("whyEnabled", true));
+        result.put("gmailConnected", GmailAuth.configured(context) && GmailAuth.connected(context));
+        result.put("gmailConfigured", GmailAuth.configured(context));
+        result.put("gmailEmail", GmailAuth.email(context));
+        result.put("mailCount", Math.max(3, Math.min(10, store.getInt("mailCount", 5))));
+        result.put("mailFilter", store.getString("mailFilter", "inbox"));
 
         // The pause stage the next pause uses, and the window right now.
         result.put("breathStage", breathPlan(store, "breath")[0]);
@@ -671,6 +695,20 @@ public class GuardService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    /**
+     * A real rotation rebuilds the overlay instead of stretching it; the next
+     * tick then shows the same card again. A keyboard opening is no rotation
+     * and leaves the window alone.
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (overlay != null && newConfig.orientation != overlayOrientation) {
+            removeOverlay();
+            overlayDirty = true;
+        }
     }
 
     @Override
@@ -908,6 +946,8 @@ public class GuardService extends Service {
                 .putInt("dayLeft", 0)
                 .putInt("freeCredit", 0)
                 .putInt("mathCredit", 0)
+                .putInt("mailCredit", 0)
+                .putString("mailDone", "[]")
                 .putInt("borrowCount", 0)
                 // Midnight starts the pause stage at the base again.
                 .putInt("breathStage", 0)
@@ -1514,7 +1554,17 @@ public class GuardService extends Service {
         recordAllowed(rows);
         // Under the limit is the goal; the value is what the next midnight
         // turns into one more day of the series.
-        boolean under = leftSum > 0;
+        // A day counts when its own minutes are enough: used time at or below
+        // limit + carry + earned. Borrowed minutes never make a day, and
+        // exactly at the limit is still a good day.
+        int usedSum = 0;
+        int allowedSum = 0;
+        for (BudgetRow row : rows) {
+            usedSum += Math.max(0, row.used);
+            allowedSum += Math.max(0, row.allowed);
+        }
+        int ownAllowance = Math.max(0, allowedSum - Math.max(0, prefs.getInt("borrowTotal", 0)));
+        boolean under = usedSum <= ownAllowance;
         if (under != prefs.getBoolean("streakUnder", false)) {
             prefs.edit().putBoolean("streakUnder", under).apply();
         }
@@ -1539,6 +1589,7 @@ public class GuardService extends Service {
                     .remove("visitLimitUntil")
                     .remove("visitGroup")
                     .remove("visitMinutes")
+                    .putLong("visitStart", now)
                     .apply();
             recordStat(foreground, labelOf(foreground), "opens");
             if ("block".equals(overlayKind) && !group.id.equals(overlayGroupId)) removeOverlay();
@@ -1597,20 +1648,24 @@ public class GuardService extends Service {
         }
 
         if (entered) {
-            boolean pauseEnabled = !"off".equals(prefs.getString("openPause", "breath"));
+            boolean gateEnabled = !"off".equals(prefs.getString("openPause", "breath"));
             int skip = Math.max(0, prefs.getInt("pauseSkipMinutes", 5));
-            if (pauseEnabled && now - lastPauseAt >= skip * 60_000L) {
-                showOpenPause(group, left, foreground);
+            if (gateEnabled && now - lastPauseAt >= skip * 60_000L) {
+                showGateOverlay(group, left, foreground);
                 dbgOverlay = overlayKind;
                 return;
             }
-            // The intent question is its own step and comes at every fresh
-            // opening, whatever pause the settings picked.
-            if (prefs.getBoolean("intentLimit", true)) {
-                showIntentPause(group, left, foreground);
-                dbgOverlay = overlayKind;
-                return;
-            }
+        }
+
+        // A long visit passes the same gate again after the session minutes.
+        // A running step and a short screen flicker are left alone.
+        int sessionMinutes = Math.max(1, prefs.getInt("sessionMinutes", 10));
+        long sessionStart = prefs.getLong("visitStart", 0);
+        if (!entered && overlay == null && sessionStart > 0
+                && now - sessionStart >= sessionMinutes * 60_000L) {
+            showGateOverlay(group, left, foreground);
+            dbgOverlay = overlayKind;
+            return;
         }
 
         // The breathing pause during use: after the configured minutes.
@@ -1755,7 +1810,10 @@ public class GuardService extends Service {
 
     /** A pause or a card the person is answering: the tick leaves it alone. */
     private static boolean isAnswerScreen(String kind) {
-        return "pause".equals(kind) || "breath".equals(kind) || "alternative".equals(kind);
+        // The gate, its steps and the why question are answered by the person,
+        // never rebuilt by the tick.
+        return "gate".equals(kind) || "math".equals(kind) || "breath".equals(kind)
+                || "alternative".equals(kind);
     }
 
     /** Repetitions needed for a number of minutes, never below zero. */
@@ -2113,33 +2171,218 @@ public class GuardService extends Service {
         tick[0].run();
     }
 
-    /** 3 – 2 – 1 before a round, so the first task is not missed. */
+    /* ----------------------------------------------------------- math game */
+
+    /** A round with minutes, from the "Zeit zurückholen" screen. */
     private void showMathOverlay(Group group) {
-        showMathCountdown(group, 3);
+        startMathRound(group, 0, null);
     }
 
-    private void showMathCountdown(final Group group, final int left) {
+    /**
+     * Countdown and tasks in one window: the overlay is built once, so the
+     * keyboard stays when 3-2-1 becomes the first task. `gateTasks > 0` is
+     * the gate way (no minutes, five tasks); 0 is the credit round.
+     */
+    private void startMathRound(final Group group, final int gateTasks, final String foreground) {
         removeOverlay();
-        vibrateSoft();
+        final boolean gate = gateTasks > 0;
+        if (gate) setGateStep("math");
+
+        final int per = Math.max(1, prefs.getInt("mathPerCorrect", 8));
+        final int cap = Math.max(0, prefs.getInt("mathMaxMinutes", 15));
+        final int length = Math.max(30, prefs.getInt("mathSeconds", 120));
+        final long endAt = System.currentTimeMillis() + length * 1000L;
+        final int[] right = {0};
+        final int[] minutes = {0};
+        final boolean[] busy = {false};
+
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.setVisibility(View.INVISIBLE);
         content.addView(text("Kopfrechnen", 13, Color.parseColor("#9A9AA4"), false));
-        content.addView(text(left > 0 ? String.valueOf(left) : "Los", left > 0 ? 92 : 62,
-                Color.parseColor("#C8FA4B"), true));
+
+        final TextView timer = text(gate ? "1 / " + gateTasks : String.valueOf(length), 32,
+                Color.parseColor("#C8FA4B"), true);
+        content.addView(timer);
+        final TextView score = text("0 richtig", 14, Color.parseColor("#9A9AA4"), false);
+        content.addView(score);
+        final TextView task = text("", 52, Color.WHITE, true);
+        task.setPadding(0, dp(18), 0, dp(14));
+        content.addView(task);
+
+        final EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setRawInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setGravity(Gravity.CENTER);
+        input.setTextSize(30);
+        input.setTextColor(Color.parseColor("#C8FA4B"));
+        input.setHint("Antwort");
+        input.setHintTextColor(Color.parseColor("#6E6E78"));
+        input.setSingleLine(true);
+        content.addView(input, new LinearLayout.LayoutParams(dp(230), dp(62)));
+
+        TextView quit = text("Aufhören", 13, Color.parseColor("#B9B9C2"), false);
+        quit.setPadding(0, dp(16), 0, 0);
+        quit.setOnClickListener(v -> {
+            if (gate) {
+                showGateOverlay(group, accountLeft(), foreground);
+            } else {
+                finishMathRound(group, right[0], minutes[0]);
+            }
+        });
+        content.addView(quit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // 120 sp in the middle; the window is the same one the tasks use.
+        final TextView count = text("3", 120, Color.parseColor("#C8FA4B"), true);
+        FrameLayout.LayoutParams countParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER);
+        root.addView(count, countParams);
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        addOverlay(root, "math", group == null ? null : group.id);
-        overlayHandler.postDelayed(() -> {
+        addOverlay(root, "math", group == null ? null : group.id, true);
+
+        final Runnable[] next = new Runnable[1];
+        final Runnable[] submit = new Runnable[1];
+
+        next[0] = () -> {
+            String[] item = mathTask();
+            task.setText(item[0]);
+            task.setTag(item[1]);
+            busy[0] = true;
+            input.setText("");
+            busy[0] = false;
+            if (gate) timer.setText(Math.min(gateTasks, right[0] + 1) + " / " + gateTasks);
+        };
+
+        submit[0] = () -> {
             if (!"math".equals(overlayKind)) return;
-            if (left > 0) showMathCountdown(group, left - 1);
-            else startMathRound(group);
-        }, left > 0 ? 800L : 450L);
+            Object answer = task.getTag();
+            if (answer == null) return;
+            String typed = input.getText().toString().trim();
+            if (typed.isEmpty()) return;
+            if (pendingCheck != null) handler.removeCallbacks(pendingCheck);
+            if (typed.equals(answer.toString())) {
+                vibrate(25);
+                right[0] += 1;
+                score.setText(gate ? right[0] + " geschafft" : right[0] + " richtig");
+                if (gate) {
+                    if (right[0] >= gateTasks) {
+                        gatePassed(group, "Rechnen", foreground);
+                        return;
+                    }
+                } else if (right[0] % per == 0 && awardMathMinute(cap)) {
+                    minutes[0] += 1;
+                }
+                next[0].run();
+                return;
+            }
+            shake(input);
+            vibrate(110);
+            if (prefs.getBoolean("mathRepeatWrong", false)) {
+                // The same task stays; only the field is cleared.
+                busy[0] = true;
+                input.setText("");
+                busy[0] = false;
+            } else {
+                next[0].run();
+            }
+        };
+
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (busy[0] || s == null) return;
+                Object answer = task.getTag();
+                String typed = s.toString().trim();
+                if (answer == null || typed.isEmpty()) return;
+                if (pendingCheck != null) handler.removeCallbacks(pendingCheck);
+                String wanted = answer.toString();
+                // One digit: count as soon as it is right. Longer answers wait
+                // for OK or 700 ms without another digit.
+                if (wanted.length() == 1 && typed.equals(wanted)) {
+                    submit[0].run();
+                    return;
+                }
+                if (typed.length() >= wanted.length()) {
+                    pendingCheck = submit[0];
+                    handler.postDelayed(pendingCheck, 700L);
+                }
+            }
+        });
+
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            boolean done = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER);
+            if (!done) return false;
+            submit[0].run();
+            return true;
+        });
+
+        if (!gate) {
+            final Runnable[] tick = new Runnable[1];
+            tick[0] = () -> {
+                if (!"math".equals(overlayKind)) return;
+                long left = Math.max(0, endAt - System.currentTimeMillis());
+                timer.setText(String.valueOf((left + 999) / 1000));
+                if (left <= 0) {
+                    finishMathRound(group, right[0], minutes[0]);
+                    return;
+                }
+                overlayHandler.postDelayed(tick[0], 500L);
+            };
+            tick[0].run();
+        }
+
+        final int[] left = {3};
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!"math".equals(overlayKind)) return;
+            if (left[0] > 0) {
+                count.setText(String.valueOf(left[0]));
+                popIn(count);
+                vibrate(60);
+                left[0] -= 1;
+                overlayHandler.postDelayed(tick[0], 800L);
+                return;
+            }
+            count.setText("Los");
+            popIn(count);
+            vibrate(90);
+            overlayHandler.postDelayed(() -> {
+                if (!"math".equals(overlayKind)) return;
+                count.setVisibility(View.GONE);
+                content.setVisibility(View.VISIBLE);
+                next[0].run();
+                focusAndType(input, root);
+            }, 450L);
+        };
+        tick[0].run();
     }
 
-    /** One task: text and answer, inside the chosen kinds and difficulty. */
+    /**
+     * One task, mixed from the kinds that are switched on, in the chosen
+     * difficulty. Mirrors `makeTask` in src/lib/math.ts: no negative result,
+     * no division by zero, every division is whole.
+     */
     private String[] mathTask() {
         String[] kinds = {"plus", "minus", "times", "divide"};
         try {
@@ -2153,7 +2396,7 @@ public class GuardService extends Service {
             }
             if (!chosen.isEmpty()) kinds = chosen.toArray(new String[0]);
         } catch (Exception ignored) {
-            // the default four kinds are fine
+            // the four default kinds are fine
         }
         String difficulty = prefs.getString("mathDifficulty", "normal");
         int sum = "easy".equals(difficulty) ? 50 : "hard".equals(difficulty) ? 500 : 100;
@@ -2195,97 +2438,35 @@ public class GuardService extends Service {
         return true;
     }
 
-    private void startMathRound(final Group group) {
-        removeOverlay();
-        final int per = Math.max(1, prefs.getInt("mathPerCorrect", 8));
-        final int cap = Math.max(0, prefs.getInt("mathMaxMinutes", 15));
-        final int length = Math.max(30, prefs.getInt("mathSeconds", 120));
-        final long endAt = System.currentTimeMillis() + length * 1000L;
-        final int[] right = {0};
-        final int[] minutes = {0};
-        final boolean[] busy = {false};
+    /** The system's "remove animations" switch, honoured by every overlay. */
+    private boolean animationsOff() {
+        try {
+            float scale = Settings.Global.getFloat(
+                    getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            return scale == 0f;
+        } catch (Exception error) {
+            return false;
+        }
+    }
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setGravity(Gravity.CENTER);
-        content.setPadding(dp(26), dp(26), dp(26), dp(26));
-        content.addView(text("Kopfrechnen", 13, Color.parseColor("#9A9AA4"), false));
-        final TextView timer = text(String.valueOf(length), 34, Color.parseColor("#C8FA4B"), true);
-        content.addView(timer);
-        final TextView score = text("0 richtig", 14, Color.parseColor("#9A9AA4"), false);
-        content.addView(score);
-        final TextView task = text("", 52, Color.WHITE, true);
-        task.setPadding(0, dp(22), 0, dp(16));
-        content.addView(task);
-
-        final EditText input = new EditText(this);
-        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        input.setGravity(Gravity.CENTER);
-        input.setTextSize(30);
-        input.setTextColor(Color.parseColor("#C8FA4B"));
-        input.setHint("Antwort");
-        input.setHintTextColor(Color.parseColor("#6E6E78"));
-        input.setSingleLine(true);
-        content.addView(input, new LinearLayout.LayoutParams(dp(230), dp(62)));
-
-        TextView quit = text("Aufhören", 13, Color.parseColor("#B9B9C2"), false);
-        quit.setPadding(0, dp(18), 0, 0);
-        quit.setOnClickListener(v -> finishMathRound(group, right[0], minutes[0]));
-        content.addView(quit, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        final Runnable[] next = new Runnable[1];
-        next[0] = () -> {
-            String[] item = mathTask();
-            task.setText(item[0]);
-            task.setTag(item[1]);
-            busy[0] = true;
-            input.setText("");
-            busy[0] = false;
-        };
-        input.addTextChangedListener(new android.text.TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
-
-            @Override
-            public void afterTextChanged(android.text.Editable s) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                if (busy[0] || s == null) return;
-                Object answer = task.getTag();
-                String typed = s.toString().trim();
-                if (answer == null || typed.isEmpty()) return;
-                if (!typed.equals(answer.toString())) return;
-                right[0] += 1;
-                score.setText(right[0] + " richtig");
-                if (right[0] % per == 0 && awardMathMinute(cap)) minutes[0] += 1;
-                next[0].run();
-            }
-        });
-
-        final Runnable[] tick = new Runnable[1];
-        tick[0] = () -> {
-            if (!"math".equals(overlayKind)) return;
-            long left = Math.max(0, endAt - System.currentTimeMillis());
-            timer.setText(String.valueOf((left + 999) / 1000));
-            if (left <= 0) {
-                finishMathRound(group, right[0], minutes[0]);
-                return;
-            }
-            overlayHandler.postDelayed(tick[0], 500L);
-        };
-
-        root.addView(content, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        addOverlay(root, "math", group == null ? null : group.id, true);
-        next[0].run();
-        tick[0].run();
-        input.requestFocus();
+    /** Zoom from 1.4 to 1.0 in 200 ms, as the start gates do. */
+    private void popIn(View view) {
+        if (animationsOff()) {
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+            view.setAlpha(1f);
+            return;
+        }
+        view.setScaleX(1.4f);
+        view.setScaleY(1.4f);
+        view.setAlpha(0f);
+        view.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(200L)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
     }
 
     private void finishMathRound(final Group group, int correct, int minutes) {
@@ -2338,6 +2519,10 @@ public class GuardService extends Service {
         int seconds = Math.max(30, prefs.getInt("mathSeconds", 120));
         addFullAltButton(content, "🧮 Kopfrechnen · " + Math.max(1, seconds / 60) + " Min",
                 () -> showMathOverlay(group));
+        if (mailReady()) {
+            addFullAltButton(content, "E-Mails aufräumen · " + mailCount() + " Mails · je 20 s",
+                    () -> showMailFlow(group, null, true));
+        }
         addFullAltButton(content, "💪 Trainieren", () -> {
             requestTab(this, "train");
             openApp();
@@ -2489,8 +2674,19 @@ public class GuardService extends Service {
                 Color.parseColor("#9A9AA4"), false));
         content.addView(text("Was heißt das?", 26, Color.WHITE, true));
         TextView word = text(viText, 32, Color.parseColor("#C8FA4B"), true);
-        word.setPadding(0, dp(14), 0, dp(18));
+        word.setPadding(0, dp(14), 0, dp(10));
         content.addView(word);
+
+        // The overlay cannot open the microphone. Speaking is checked in the
+        // Learn tab, so this is the one path that hands the task over.
+        TextView speakLink = text("🎙 Nachsprechen in der App", 13, Color.parseColor("#B9B9C2"), false);
+        speakLink.setPadding(0, 0, 0, dp(4));
+        speakLink.setOnClickListener(v -> {
+            requestTab(this, "learn");
+            openApp();
+        });
+        content.addView(speakLink, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // Four choices: the right meaning and three from the course pool.
         List<String> options = new ArrayList<>();
@@ -2755,13 +2951,19 @@ public class GuardService extends Service {
     /** A finished alternative credits its minutes and sends you home. */
     private void awardAlternative(int minutes, String kind, Group group) {
         int bonus = Math.max(0, minutes);
+        int debtBefore = debtLeft();
         if (bonus > 0) {
             prefs.edit().putInt("freeCredit", Math.max(0, prefs.getInt("freeCredit", 0)) + bonus).apply();
         }
+        int paid = Math.max(0, debtBefore - debtLeft());
         recordAlternative(kind, bonus);
         removeOverlay();
-        Toast.makeText(this, bonus > 0 ? "Gut. " + bonus + " Min gutgeschrieben." : "Gut gemacht.",
-                Toast.LENGTH_SHORT).show();
+        // Say where the minutes went: debt first, then free time.
+        String message;
+        if (bonus <= 0) message = "Gut gemacht.";
+        else if (paid > 0) message = bonus + " Min gutgeschrieben, davon " + paid + " für Schulden.";
+        else message = bonus + " Min gutgeschrieben, nichts für Schulden.";
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
         overlayDirty = true;
         if (group != null) exitToHome(group);
         refresh(this);
@@ -2861,6 +3063,12 @@ public class GuardService extends Service {
         // The buttons come only when the breath is over.
         overlayHandler.postDelayed(() -> {
             if (!"breath".equals(overlayKind)) return;
+            // After the breath, the choice can come first. On "auto" it does
+            // when less than ten minutes are left.
+            if (askTaskAfterBreath()) {
+                showAlternativeOverlay(group);
+                return;
+            }
             parts.count.setVisibility(View.GONE);
             parts.title.setText("Und?");
             parts.sub.setText("Willst du wirklich weiterschauen?");
@@ -2966,6 +3174,7 @@ public class GuardService extends Service {
         int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
         if (!focusable) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (focusable) flags |= WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
         if ("hint".equals(kind)) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -2974,10 +3183,14 @@ public class GuardService extends Service {
                 flags,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.CENTER;
-        if (focusable) params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+        if (focusable) {
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
+        }
         try {
             windowManager.addView(view, params);
             overlay = view;
+            overlayOrientation = getResources().getConfiguration().orientation;
             overlayKind = kind;
             overlayGroupId = groupId;
         } catch (Exception ignored) {
@@ -2989,6 +3202,16 @@ public class GuardService extends Service {
     }
 
     private void removeOverlay() {
+        // The keyboard belongs to this window; close it before the window goes.
+        if (overlay != null) {
+            try {
+                InputMethodManager keyboard =
+                        (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.hideSoftInputFromWindow(overlay.getWindowToken(), 0);
+            } catch (Exception ignored) {
+                // no keyboard, nothing to close
+            }
+        }
         overlayHandler.removeCallbacksAndMessages(null);
         stopMirror();
         if (overlay == null) {
@@ -3008,32 +3231,138 @@ public class GuardService extends Service {
         overlayReason = null;
     }
 
-    /* ------------------------------------------------------- opening pause */
+    /* --------------------------------------------------------- gate flow */
+    /*
+     * One flow for every visit. The table lives here and in docs/flow.md:
+     *
+     *   app opens, or the session runs N minutes  ->  gate card
+     *        |                                            |
+     *        |  night / school / empty account            |  "Doch nicht"
+     *        v                                            v
+     *   lock screen (no way through)                leave the app
+     *        |
+     *   "Bevor du <App> öffnest"
+     *        |-- Tief atmen .......... breathe --+
+     *        |-- 5 Rechenaufgaben .... maths   ---+--> why question --> app
+     *        +-- 5 E-Mails .......... mail    ---+    (optional)
+     *
+     * The step is written to "gateStep" so the debug card can show it, and a
+     * running step is never rebuilt by the two-second tick.
+     */
+
+    private void setGateStep(String step) {
+        prefs.edit().putString("gateStep", step == null ? "" : step).apply();
+    }
+
+    /** "Ablauf: Tor → Atmen → Warum → App · jetzt: …" for the debug card. */
+    static String flowLine(SharedPreferences store) {
+        String step = store.getString("gateStep", "");
+        String now;
+        if ("breathe".equals(step)) now = "Atmen";
+        else if ("math".equals(step) || "mail".equals(step)) now = "Rechnen";
+        else if ("why".equals(step)) now = "Warum";
+        else if ("done".equals(step)) now = "App";
+        else now = "Tor";
+        return "Ablauf: Tor → Atmen → Warum → App · jetzt: " + now;
+    }
+
+    private String accountLine(int left) {
+        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
+        int owed = debtLeft();
+        return owed > 0
+                ? "Schulden: " + owed + " Min · " + repsLabel(repsFor(owed, rate))
+                : "Noch " + left + " Min übrig";
+    }
 
     /**
-     * The pause between opening a watched app and scrolling in it: breath,
-     * mirror, intent or a small task, always with the minutes left, one large
-     * way out ("Doch nicht") and one small way on ("Weiter zu …").
+     * The one gate card: same screen, same order, same button positions on
+     * every visit. It never grants minutes — it is only the way through.
      */
-    private void showOpenPause(Group group, int left, String foreground) {
+    private void showGateOverlay(Group group, int left, String foreground) {
+        if ("gate".equals(overlayKind) && group.id.equals(overlayGroupId) && !overlayDirty) return;
+        overlayDirty = false;
         removeOverlay();
         pauseVideoOnce();
+        setGateStep("gate");
 
-        final String type = prefs.getString("openPause", "breath");
-        if ("intent".equals(type)) {
-            // Older settings used "intent" as a pause type. The question is
-            // now always asked separately, so it is just "no extra pause".
-            if (prefs.getBoolean("intentLimit", true)) {
-                showIntentPause(group, left, foreground);
-            } else {
-                lastPauseAt = System.currentTimeMillis();
-            }
-            return;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+
+        content.addView(text("Bevor du", 14, Color.parseColor("#9A9AA4"), false));
+        TextView name = text(group.name, 34, Color.WHITE, true);
+        name.setPadding(0, dp(4), 0, dp(6));
+        content.addView(name);
+        content.addView(text("öffnest", 14, Color.parseColor("#9A9AA4"), false));
+
+        TextView rest = text(accountLine(left), 17, Color.parseColor("#DCDCE4"), false);
+        rest.setPadding(0, dp(18), 0, dp(4));
+        content.addView(rest);
+
+        String why = prefs.getString("reason", "");
+        if (!why.isEmpty()) {
+            TextView quote = text("„" + why + "“", 15, Color.parseColor("#C8FA4B"), false);
+            quote.setPadding(0, dp(10), 0, 0);
+            content.addView(quote);
         }
-        // One stage, one length: no separate opening counter and no second
-        // wait stacked on the hold. The old `openCount * 5` plus the extra
-        // "from the fifth opening" minute is what produced 25 s and a minute
-        // on top of it.
+
+        int[] plan = breathPlan(prefs, "open");
+        final Button breathe = button("Tief atmen · " + plan[1] + " s",
+                Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        breathe.setTextSize(18);
+        breathe.setOnClickListener(v -> startGateBreath(group, foreground));
+        LinearLayout.LayoutParams breatheParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(62));
+        breatheParams.topMargin = dp(26);
+        content.addView(breathe, breatheParams);
+
+        final Button maths = outlineButton("5 Rechenaufgaben", Color.parseColor("#F2F2F5"));
+        maths.setTextSize(16);
+        maths.setOnClickListener(v -> showGateMath(group, foreground));
+        LinearLayout.LayoutParams mathParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        mathParams.topMargin = dp(10);
+        content.addView(maths, mathParams);
+
+        // The mail way exists only with a client ID and a connected account.
+        if (mailReady()) {
+            final Button mail = outlineButton(mailCountLabel(), Color.parseColor("#F2F2F5"));
+            mail.setTextSize(16);
+            mail.setOnClickListener(v -> showMailFlow(group, foreground, false));
+            LinearLayout.LayoutParams mailParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+            mailParams.topMargin = dp(10);
+            content.addView(mail, mailParams);
+        }
+
+        TextView leave = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
+        leave.setPadding(0, dp(20), 0, dp(6));
+        leave.setOnClickListener(v -> {
+            lastPauseAt = System.currentTimeMillis();
+            if (foreground != null) recordStat(foreground, labelOf(foreground), "resisted");
+            removeOverlay();
+            setGateStep("");
+            exitToHome(group);
+        });
+        content.addView(leave, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group.id);
+    }
+
+    /** Way one: the breathing pause. "Weiter" unlocks only after the time. */
+    private void startGateBreath(final Group group, final String foreground) {
+        removeOverlay();
+        pauseVideoOnce();
+        setGateStep("breathe");
+
         final int[] plan = breathPlan(prefs, "open");
         final int stage = plan[0];
         final int hold = plan[1];
@@ -3045,256 +3374,523 @@ public class GuardService extends Service {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Tief atmen · " + hold + " s", 13,
+                Color.parseColor("#9A9AA4"), false));
 
-        LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setGravity(Gravity.BOTTOM);
-        footer.setPadding(dp(24), 0, dp(24), dp(30));
+        final BreathParts parts = addBreath(content, hold);
 
-        int opens = foreground == null ? 0 : opensToday(prefs, foreground);
-        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
-        int owed = debtLeft();
-        String accountLine = owed > 0
-                ? "Schulden: " + owed + " Min · " + repsLabel(repsFor(owed, rate))
-                : "Noch " + left + " Min übrig";
-        TextView meta = text(accountLine + " · heute " + opens + "x geöffnet", 13,
-                Color.parseColor("#9A9AA4"), false);
-        footer.addView(meta, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        Button stop = button("Doch nicht", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
-        stop.setTextSize(18);
-        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
-        stopParams.topMargin = dp(16);
-        footer.addView(stop, stopParams);
-
-        TextView keep = text("Weiter zu " + group.name, 14, Color.parseColor("#B9B9C2"), false);
-        keep.setPadding(0, dp(18), 0, dp(6));
-        keep.setEnabled(false);
-        keep.setAlpha(0.35f);
-        footer.addView(keep, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        final Runnable dismiss = () -> {
-            removeOverlay();
-            lastPauseAt = System.currentTimeMillis();
-        };
-        final Runnable unlock = () -> {
-            keep.setEnabled(true);
-            keep.setAlpha(1f);
-        };
-        final boolean askIntent = prefs.getBoolean("intentLimit", true);
-        final Runnable afterPause = () -> {
-            dismiss.run();
-            if (askIntent) showIntentPause(group, left, foreground);
-        };
-        // "Weiter" is a continue: it raises the shared stage. "Doch nicht"
-        // leaves the stage where it is.
-        keep.setOnClickListener(v -> {
+        final Button go = button("Weiter", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        go.setTextSize(18);
+        go.setEnabled(false);
+        go.setAlpha(0.35f);
+        go.setOnClickListener(v -> {
             raiseBreathStage(stage);
-            afterPause.run();
+            showWhyOverlay(group, foreground);
         });
-        stop.setOnClickListener(v -> {
+        LinearLayout.LayoutParams goParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
+        goParams.topMargin = dp(26);
+        content.addView(go, goParams);
+
+        TextView quit = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
+        quit.setPadding(0, dp(16), 0, dp(6));
+        quit.setOnClickListener(v -> {
             rememberBreath(stage);
-            dismiss.run();
-            if (foreground != null) recordStat(foreground, labelOf(foreground), "resisted");
+            lastPauseAt = System.currentTimeMillis();
+            removeOverlay();
+            setGateStep("");
             exitToHome(group);
         });
-
-        final BreathParts[] breathHolder = new BreathParts[1];
-
-        if ("mirror".equals(type)) {
-            TextureView preview = new TextureView(this);
-            preview.setAlpha(0.9f);
-            content.addView(preview, new LinearLayout.LayoutParams(dp(220), dp(293)));
-            preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                @Override
-                public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                    startMirror(preview);
-                }
-
-                @Override
-                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
-                }
-
-                @Override
-                public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                    stopMirror();
-                    return true;
-                }
-
-                @Override
-                public void onSurfaceTextureUpdated(SurfaceTexture surface) {
-                }
-            });
-            TextView title = text("Schau dich an", 30, Color.WHITE, true);
-            title.setPadding(0, dp(18), 0, dp(6));
-            content.addView(title);
-        } else if ("intent".equals(type)) {
-            content.addView(text("Warum öffnest du " + group.name + "?", 26, Color.WHITE, true));
-            String[][] chips = new String[][]{
-                    {"5 Min Pause", "5"},
-                    {"Nachricht von Freund", "10"},
-                    {"Etwas Bestimmtes", "15"},
-                    {"Langeweile", "0"}};
-            final boolean withLimit = prefs.getBoolean("intentLimit", true);
-            LinearLayout chipRow = new LinearLayout(this);
-            chipRow.setOrientation(LinearLayout.HORIZONTAL);
-            chipRow.setGravity(Gravity.CENTER);
-            for (String[] chip : chips) {
-                TextView item = text(chip[0], 10, Color.parseColor("#0A0A0B"), true);
-                GradientDrawable pill = new GradientDrawable();
-                pill.setCornerRadius(dp(20));
-                pill.setColor(Color.parseColor("#EDEDF2"));
-                item.setBackground(pill);
-                item.setPadding(dp(10), dp(10), dp(10), dp(10));
-                LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                chipParams.rightMargin = dp(6);
-                item.setOnClickListener(v -> {
-                    int minutes = Integer.parseInt(chip[1]);
-                    if (minutes <= 0) {
-                        showAlternativeOverlay(group);
-                        return;
-                    }
-                    if (withLimit) {
-                        long chosenAt = System.currentTimeMillis();
-                        prefs.edit()
-                                .putLong("visitLimitUntil", chosenAt + minutes * 60_000L)
-                                .putString("visitGroup", group.id)
-                                .putInt("visitMinutes", minutes)
-                                .apply();
-                    }
-                    unlock.run();
-                });
-                chipRow.addView(item, chipParams);
-            }
-            LinearLayout.LayoutParams chipRowParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            chipRowParams.topMargin = dp(18);
-            content.addView(chipRow, chipRowParams);
-
-            EditText own = new EditText(this);
-            own.setHint("Eigener Grund");
-            own.setHintTextColor(Color.parseColor("#6E6E78"));
-            own.setTextColor(Color.WHITE);
-            own.setTextSize(16);
-            own.setSingleLine(true);
-            own.addTextChangedListener(new android.text.TextWatcher() {
-                @Override
-                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-                }
-
-                @Override
-                public void onTextChanged(CharSequence s, int start, int before, int count) {
-                    if (s != null && s.toString().trim().length() > 2) unlock.run();
-                }
-
-                @Override
-                public void afterTextChanged(android.text.Editable s) {
-                }
-            });
-            LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            ownParams.topMargin = dp(14);
-            content.addView(own, ownParams);
-        } else if ("task".equals(type)) {
-            final int a = 3 + (int) (Math.random() * 8);
-            final int b = 3 + (int) (Math.random() * 8);
-            content.addView(text("Kleine Aufgabe", 26, Color.WHITE, true));
-            TextView problem = text(a + " + " + b + " = ?", 40, Color.parseColor("#C8FA4B"), true);
-            problem.setPadding(0, dp(16), 0, dp(16));
-            content.addView(problem);
-
-            EditText answer = new EditText(this);
-            answer.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-            answer.setTextColor(Color.WHITE);
-            answer.setTextSize(24);
-            answer.setGravity(Gravity.CENTER);
-            answer.setSingleLine(true);
-            answer.addTextChangedListener(new android.text.TextWatcher() {
-                @Override
-                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-                }
-
-                @Override
-                public void onTextChanged(CharSequence s, int start, int before, int count) {
-                    try {
-                        if (s != null && Integer.parseInt(s.toString().trim()) == a + b) unlock.run();
-                    } catch (Exception ignored) {
-                        // still typing
-                    }
-                }
-
-                @Override
-                public void afterTextChanged(android.text.Editable s) {
-                }
-            });
-            content.addView(answer, new LinearLayout.LayoutParams(dp(120), dp(56)));
-        } else {
-            // Breathing: four seconds in, six seconds out, the seconds shown.
-            TextView stageLine = text("Pause " + (stage + 1) + ": " + hold + " s", 12,
-                    Color.parseColor("#9A9AA4"), false);
-            content.addView(stageLine);
-            breathHolder[0] = addBreath(content, hold);
-        }
-
-        String why = prefs.getString("reason", "");
-        if (!why.isEmpty()) {
-            TextView quote = text("„" + why + "“", 15, Color.parseColor("#C8FA4B"), false);
-            quote.setPadding(0, dp(16), 0, 0);
-            content.addView(quote);
-        }
+        content.addView(quit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER));
-        root.addView(footer, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group.id);
+        startBreath(parts, hold);
 
-        boolean needsKeyboard = "intent".equals(type) || "task".equals(type);
-        addOverlay(root, "pause", group.id, needsKeyboard);
-        if (needsKeyboard) {
-            root.postDelayed(() -> {
-                InputMethodManager keyboard =
-                        (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (keyboard != null) keyboard.showSoftInput(root, InputMethodManager.SHOW_IMPLICIT);
-            }, 250L);
-        }
-
-        // The breath runs on one clock. "Weiter" works only when it is over,
-        // and nothing is stacked on top of it — no second wait at all.
-        if (breathHolder[0] != null) startBreath(breathHolder[0], hold);
-        if (!needsKeyboard) {
-            overlayHandler.postDelayed(() -> {
-                if (!"pause".equals(overlayKind)) return;
-                unlock.run();
-            }, hold * 1000L);
-        }
-        // Twenty seconds without a tap: carry on to the intent question, or
-        // straight back to the app when the question is switched off.
+        // The button appears when the breath is over. No timer closes the card.
         overlayHandler.postDelayed(() -> {
-            if (!"pause".equals(overlayKind)) return;
-            if (askIntent) {
-                dismiss.run();
-                showIntentPause(group, left, foreground);
-            } else {
-                removeOverlay();
+            if (!"gate".equals(overlayKind) || !"breathe".equals(prefs.getString("gateStep", ""))) return;
+            parts.count.setVisibility(View.GONE);
+            parts.title.setText("Und?");
+            parts.sub.setText("Willst du wirklich weiterschauen?");
+            go.setEnabled(true);
+            go.animate().alpha(1f).setDuration(180L).start();
+        }, hold * 1000L);
+    }
+
+    /** Way two: five mixed tasks from the same generator. No minutes here. */
+    private void showGateMath(Group group, String foreground) {
+        startMathRound(group, 5, foreground);
+    }
+
+    /* -------------------------------------------------------------- gmail */
+
+    /** The mail way needs a client ID and a connected account. */
+    private boolean mailReady() {
+        return GmailAuth.configured(this) && GmailAuth.connected(this);
+    }
+
+    /** How many mails one way asks for, 3 to 10. */
+    private int mailCount() {
+        return Math.max(3, Math.min(10, prefs.getInt("mailCount", 5)));
+    }
+
+    private String mailCountLabel() {
+        return mailCount() + " E-Mails aufräumen";
+    }
+
+    /** The chosen filter: inbox, only ads, or older than 30 days. */
+    private String mailQuery() {
+        String filter = prefs.getString("mailFilter", "inbox");
+        if ("promotions".equals(filter)) return "category:promotions in:inbox";
+        if ("old30".equals(filter)) return "older_than:30d in:inbox";
+        return "in:inbox";
+    }
+
+    /** The state of one mail run while the cards are shown. */
+    private static final class MailRun {
+        final List<GmailClient.Mail> mails;
+        /** Mails handled in this run, in order; undo drops the last one. */
+        final List<String> ids = new ArrayList<>();
+        int index = 0;
+        int done = 0;
+        String lastId = "";
+        String lastKind = "";
+
+        MailRun(List<GmailClient.Mail> mails) {
+            this.mails = mails;
+        }
+    }
+
+    /** One short line on the mail card. */
+    private TextView mailLine(String message, int size, int color, boolean bold) {
+        TextView view = text(message, size, color, bold);
+        view.setGravity(Gravity.START);
+        return view;
+    }
+
+    /** Starts a mail run: loading card, then the first mail. */
+    private void showMailFlow(final Group group, final String foreground, final boolean credit) {
+        removeOverlay();
+        setGateStep("mail");
+        showMailLoading();
+
+        final int wanted = mailCount();
+        new Thread(() -> {
+            String failure = null;
+            List<GmailClient.Mail> loaded = new ArrayList<>();
+            try {
+                String token = GmailAuth.freshToken(this);
+                if (token == null) {
+                    failure = "Bitte in den Einstellungen neu mit Google verbinden.";
+                } else {
+                    List<GmailClient.Mail> all = GmailClient.list(token, mailQuery(), wanted + 3);
+                    if (credit) all = withoutDone(all);
+                    loaded = new ArrayList<>(all.subList(0, Math.min(all.size(), wanted)));
+                }
+            } catch (GmailClient.Error error) {
+                failure = error.getMessage();
+            } catch (Exception error) {
+                failure = "Keine Verbindung zu Google.";
             }
-        }, (hold + 20) * 1000L);
+            final String message = failure;
+            final List<GmailClient.Mail> mails = loaded;
+            ui(() -> {
+                if (message != null) {
+                    showMailError(group, foreground, credit, message);
+                    return;
+                }
+                if (mails.isEmpty()) {
+                    showMailEmpty(group, foreground, credit);
+                    return;
+                }
+                showMailCard(group, foreground, credit, new MailRun(mails));
+            });
+        }, "gmail-list").start();
+    }
+
+    /** Loading is a card too, so the gate never looks frozen. */
+    private void showMailLoading() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("E-Mails aufräumen", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Einen Moment …", 24, Color.WHITE, true));
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", null);
+    }
+
+    /** One mail at a time: sender, subject, one preview line, date. */
+    private void showMailCard(final Group group, final String foreground,
+                              final boolean credit, final MailRun run) {
+        removeOverlay();
+        setGateStep("mail");
+        if (run.index >= run.mails.size()) {
+            finishMailRun(group, foreground, credit, run);
+            return;
+        }
+        final GmailClient.Mail mail = run.mails.get(run.index);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(24), dp(24), dp(24), dp(24));
+
+        content.addView(text((credit ? "Zeit zurückholen · " : "E-Mails aufräumen · ")
+                + (run.index + 1) + " / " + run.mails.size(), 12,
+                Color.parseColor("#9A9AA4"), false));
+
+        String from = mail.from.isEmpty() ? "Unbekannter Absender" : mail.from;
+        if (from.length() > 48) from = from.substring(0, 47) + "…";
+        TextView sender = mailLine(from, 17, Color.parseColor("#C8FA4B"), true);
+        sender.setPadding(0, dp(14), 0, dp(4));
+        content.addView(sender);
+
+        String subject = mail.subject.isEmpty() ? "(ohne Betreff)" : mail.subject;
+        if (subject.length() > 90) subject = subject.substring(0, 89) + "…";
+        TextView subjectView = mailLine(subject, 22, Color.WHITE, true);
+        subjectView.setPadding(0, 0, 0, dp(8));
+        content.addView(subjectView);
+
+        String snippet = mail.snippet.length() > 130
+                ? mail.snippet.substring(0, 129) + "…" : mail.snippet;
+        TextView preview = mailLine(snippet, 14, Color.parseColor("#C9C9D2"), false);
+        preview.setPadding(0, 0, 0, dp(10));
+        content.addView(preview);
+
+        String date = mail.date.length() > 24 ? mail.date.substring(0, 24) : mail.date;
+        content.addView(mailLine(date, 11, Color.parseColor("#8A8A94"), false));
+
+        final Button trash = button("Löschen (Papierkorb)", Color.parseColor("#FF5A5A"),
+                Color.parseColor("#0A0A0B"));
+        trash.setTextSize(16);
+        trash.setOnClickListener(v -> runMailAction(group, foreground, credit, run, "trash", 1));
+        LinearLayout.LayoutParams trashParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        trashParams.topMargin = dp(20);
+        content.addView(trash, trashParams);
+
+        final Button archive = outlineButton("Archivieren", Color.parseColor("#F2F2F5"));
+        archive.setTextSize(16);
+        archive.setOnClickListener(v -> runMailAction(group, foreground, credit, run, "archive", 1));
+        LinearLayout.LayoutParams archiveParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
+        archiveParams.topMargin = dp(8);
+        content.addView(archive, archiveParams);
+
+        final Button keep = outlineButton("Behalten", Color.parseColor("#B9B9C2"));
+        keep.setTextSize(15);
+        keep.setOnClickListener(v -> runMailAction(group, foreground, credit, run, "keep", 1));
+        LinearLayout.LayoutParams keepParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        keepParams.topMargin = dp(8);
+        content.addView(keep, keepParams);
+
+        content.addView(mailLine(run.done + " von " + run.mails.size() + " bearbeitet", 12,
+                Color.parseColor("#8A8A94"), false));
+
+        if (!run.lastId.isEmpty()) {
+            final TextView undo = text("Rückgängig", 13, Color.parseColor("#C8FA4B"), false);
+            undo.setPadding(0, dp(12), 0, dp(2));
+            undo.setOnClickListener(v -> undoMailAction(group, foreground, credit, run));
+            content.addView(undo, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            // Five seconds, then it is gone with the next card.
+            overlayHandler.postDelayed(() -> undo.setVisibility(View.GONE), 5_000L);
+        }
+
+        final TextView stop = text(credit ? "Fertig für jetzt" : "Zurück zum Tor", 13,
+                Color.parseColor("#B9B9C2"), false);
+        stop.setPadding(0, dp(14), 0, dp(2));
+        stop.setOnClickListener(v -> {
+            if (credit) finishMailCredit(group, run.ids);
+            else showGateOverlay(group, accountLeft(), foreground);
+        });
+        content.addView(stop, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+        addOverlay(root, "gate", group == null ? null : group.id);
     }
 
     /**
-     * The intent question on its own. It is shown at every fresh opening when
-     * the mini limit is on, independent of the chosen opening pause; a chip
-     * sets the visit's own limit, "Langeweile" opens the alternatives.
+     * One action on one mail, off the main thread. Only a real answer from
+     * Gmail counts; an error keeps the same mail and says why.
      */
-    private void showIntentPause(Group group, int left, String foreground) {
+    private void runMailAction(final Group group, final String foreground, final boolean credit,
+                               final MailRun run, final String action, final int progress) {
+        final GmailClient.Mail mail = run.mails.get(run.index);
+        showMailLoading();
+        new Thread(() -> {
+            String failure = null;
+            try {
+                String token = GmailAuth.freshToken(this);
+                if (token == null) {
+                    failure = "Bitte in den Einstellungen neu mit Google verbinden.";
+                } else {
+                    if ("trash".equals(action)) GmailClient.trash(token, mail.id);
+                    else if ("archive".equals(action)) GmailClient.archive(token, mail.id);
+                }
+            } catch (GmailClient.Error error) {
+                failure = error.getMessage();
+            } catch (Exception error) {
+                failure = "Keine Verbindung zu Google.";
+            }
+            final String message = failure;
+            ui(() -> {
+                if (message != null) {
+                    showMailError(group, foreground, credit, message);
+                    return;
+                }
+                run.done += 1;
+                run.ids.add(mail.id);
+                run.lastId = "keep".equals(action) ? "" : mail.id;
+                run.lastKind = action;
+                run.index += progress;
+                showMailCard(group, foreground, credit, run);
+            });
+        }, "gmail-action").start();
+    }
+
+    /** Undo the last trash or archive, then show that mail again. */
+    private void undoMailAction(final Group group, final String foreground,
+                                final boolean credit, final MailRun run) {
+        final String id = run.lastId;
+        final String kind = run.lastKind;
+        if (id.isEmpty()) return;
+        showMailLoading();
+        new Thread(() -> {
+            String failure = null;
+            try {
+                String token = GmailAuth.freshToken(this);
+                if (token == null) {
+                    failure = "Bitte in den Einstellungen neu mit Google verbinden.";
+                } else if ("trash".equals(kind)) {
+                    GmailClient.untrash(token, id);
+                } else if ("archive".equals(kind)) {
+                    GmailClient.restore(token, id);
+                }
+            } catch (GmailClient.Error error) {
+                failure = error.getMessage();
+            } catch (Exception error) {
+                failure = "Keine Verbindung zu Google.";
+            }
+            final String message = failure;
+            ui(() -> {
+                if (message != null) {
+                    showMailError(group, foreground, credit, message);
+                    return;
+                }
+                run.done = Math.max(0, run.done - 1);
+                if (!run.ids.isEmpty()) run.ids.remove(run.ids.size() - 1);
+                run.index = Math.max(0, run.index - 1);
+                run.lastId = "";
+                run.lastKind = "";
+                showMailCard(group, foreground, credit, run);
+            });
+        }, "gmail-undo").start();
+    }
+
+    /** Gate mode: the way is done, ask why. Credit mode: pay out. */
+    private void finishMailRun(final Group group, final String foreground,
+                               final boolean credit, final MailRun run) {
+        if (credit) {
+            finishMailCredit(group, run.ids);
+            return;
+        }
+        gatePassed(group, "Mails", foreground);
+    }
+
+    /**
+     * Pays the finished mails. The rule itself is in {@link MailCredit}, so the
+     * JVM test checks it: 20 s per mail, whole minutes, ten minutes a day, and
+     * no mail pays twice.
+     */
+    private void finishMailCredit(final Group group, List<String> finished) {
         removeOverlay();
-        pauseVideoOnce();
+        int processed = finished == null ? 0 : finished.size();
+        MailCredit.Result plan = MailCredit.plan(finished, mailDoneIds(),
+                prefs.getInt("mailCredit", 0));
+        saveMailDone(plan.doneIds);
+        int give = plan.minutes;
+        int paid = 0;
+        if (give > 0) {
+            int debtBefore = debtLeft();
+            prefs.edit()
+                    .putInt("mailCredit", Math.max(0, prefs.getInt("mailCredit", 0)) + give)
+                    .putInt("freeCredit", Math.max(0, prefs.getInt("freeCredit", 0)) + give)
+                    .apply();
+            paid = Math.max(0, debtBefore - debtLeft());
+            recordAlternative("mail", give);
+            overlayDirty = true;
+        }
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Mails aufgeräumt", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text(processed + (processed == 1 ? " Mail" : " Mails"), 38, Color.WHITE, true));
+        String line;
+        if (give <= 0) line = "Keine Minuten diesmal.";
+        else if (paid > 0) line = give + " Min gutgeschrieben, davon " + paid + " für Schulden.";
+        else line = give + " Min gutgeschrieben, nichts für Schulden.";
+        content.addView(text(line, 17, Color.parseColor("#C8FA4B"), true));
+
+        addFullAltButton(content, "Noch einmal", () -> showMailFlow(group, null, true));
+        TextView done = text("Weiter", 14, Color.parseColor("#B9B9C2"), false);
+        done.setPadding(0, dp(18), 0, dp(4));
+        done.setOnClickListener(v -> {
+            removeOverlay();
+            setGateStep("");
+            refresh(this);
+        });
+        content.addView(done, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "alternative", group == null ? null : group.id);
+    }
+
+    /** A calm error card with a way on; nothing is stuck. */
+    private void showMailError(final Group group, final String foreground,
+                               final boolean credit, String message) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Mails gerade nicht", 24, Color.WHITE, true));
+        content.addView(text(message == null ? "Keine Verbindung zu Google." : message, 15,
+                Color.parseColor("#C9C9D2"), false));
+
+        addFullAltButton(content, "Noch einmal", () -> showMailFlow(group, foreground, credit));
+        addFullAltButton(content, "Andere Wege", () -> {
+            if (credit && group != null) showAlternativeOverlay(group);
+            else if (group != null) showGateOverlay(group, accountLeft(), foreground);
+            else removeOverlay();
+        });
+        TextView done = text(credit ? "Fertig" : "Doch nicht", 13,
+                Color.parseColor("#B9B9C2"), false);
+        done.setPadding(0, dp(14), 0, dp(2));
+        done.setOnClickListener(v -> {
+            removeOverlay();
+            setGateStep("");
+            if (!credit && group != null) exitToHome(group);
+            else refresh(this);
+        });
+        content.addView(done, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group == null ? null : group.id);
+    }
+
+    /** Nothing left to do: say it and offer the other ways. */
+    private void showMailEmpty(final Group group, final String foreground, final boolean credit) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Nichts zu tun", 26, Color.WHITE, true));
+        content.addView(text("In diesem Filter liegt keine Mail mehr. Nimm einen anderen Weg.", 15,
+                Color.parseColor("#C9C9D2"), false));
+
+        addFullAltButton(content, "Andere Wege", () -> {
+            if (credit && group != null) showAlternativeOverlay(group);
+            else if (group != null) showGateOverlay(group, accountLeft(), foreground);
+            else removeOverlay();
+        });
+        TextView done = text(credit ? "Fertig" : "Doch nicht", 13,
+                Color.parseColor("#B9B9C2"), false);
+        done.setPadding(0, dp(14), 0, dp(2));
+        done.setOnClickListener(v -> {
+            removeOverlay();
+            setGateStep("");
+            if (!credit && group != null) exitToHome(group);
+            else refresh(this);
+        });
+        content.addView(done, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group == null ? null : group.id);
+    }
+
+    /** Mails that already paid today, so nothing is counted twice. */
+    private List<GmailClient.Mail> withoutDone(List<GmailClient.Mail> mails) {
+        List<String> done = mailDoneIds();
+        List<GmailClient.Mail> open = new ArrayList<>();
+        for (GmailClient.Mail mail : mails) {
+            if (!done.contains(mail.id)) open.add(mail);
+        }
+        return open;
+    }
+
+    private List<String> mailDoneIds() {
+        List<String> ids = new ArrayList<>();
+        try {
+            JSONArray array = new JSONArray(prefs.getString("mailDone", "[]"));
+            for (int index = 0; index < array.length(); index++) {
+                String id = array.optString(index, "");
+                if (!id.isEmpty()) ids.add(id);
+            }
+        } catch (Exception ignored) {
+            // an empty list means nothing was counted yet
+        }
+        return ids;
+    }
+
+    private void saveMailDone(List<String> ids) {
+        JSONArray array = new JSONArray();
+        for (String row : ids) array.put(row);
+        prefs.edit().putString("mailDone", array.toString()).apply();
+    }
+
+    /** Run a UI change on the overlay thread, after the background call. */
+    private void ui(Runnable run) {
+        overlayHandler.post(run);
+    }
+
+    /** A step is done: ask why, then let the person through. */
+    private void gatePassed(Group group, String label, String foreground) {
+        Toast.makeText(this, label + " geschafft.", Toast.LENGTH_SHORT).show();
+        showWhyOverlay(group, foreground);
+    }
+
+    /**
+     * Step four: "Warum öffnest du …?". Chips and an own sentence are stored
+     * in the why log, then "Weiter zur App" unlocks. The question can be
+     * switched off in the settings.
+     */
+    private void showWhyOverlay(final Group group, final String foreground) {
+        removeOverlay();
+        if (!prefs.getBoolean("whyEnabled", true)) {
+            finishGate(group);
+            return;
+        }
+        setGateStep("why");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
@@ -3305,21 +3901,9 @@ public class GuardService extends Service {
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Warum öffnest du " + group.name + "?", 26, Color.WHITE, true));
 
-        final boolean withLimit = prefs.getBoolean("intentLimit", true);
-        final TextView keep = text("Weiter zu " + group.name, 14, Color.parseColor("#B9B9C2"), false);
-        final Runnable unlock = () -> {
-            keep.setEnabled(true);
-            keep.setAlpha(1f);
-        };
-        final Runnable dismiss = () -> {
-            removeOverlay();
-            lastPauseAt = System.currentTimeMillis();
-        };
-        keep.setOnClickListener(v -> dismiss.run());
-
         String[][] chips = new String[][]{
                 {"5 Min Pause", "5"},
-                {"Nachricht von Freund", "10"},
+                {"Nachricht", "10"},
                 {"Etwas Bestimmtes", "15"},
                 {"Langeweile", "0"}};
         LinearLayout chipRow = new LinearLayout(this);
@@ -3331,35 +3915,30 @@ public class GuardService extends Service {
             pill.setCornerRadius(dp(20));
             pill.setColor(Color.parseColor("#EDEDF2"));
             item.setBackground(pill);
-            item.setPadding(dp(10), dp(10), dp(10), dp(10));
+            item.setPadding(dp(8), dp(10), dp(8), dp(10));
             LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             chipParams.rightMargin = dp(6);
             item.setOnClickListener(v -> {
                 recordReason(chip[0], "", group.name);
                 int minutes = Integer.parseInt(chip[1]);
-                if (minutes <= 0) {
-                    showAlternativeOverlay(group);
-                    return;
-                }
-                if (withLimit) {
-                    long chosenAt = System.currentTimeMillis();
+                if (minutes > 0 && prefs.getBoolean("intentLimit", true)) {
                     prefs.edit()
-                            .putLong("visitLimitUntil", chosenAt + minutes * 60_000L)
+                            .putLong("visitLimitUntil", System.currentTimeMillis() + minutes * 60_000L)
                             .putString("visitGroup", group.id)
                             .putInt("visitMinutes", minutes)
                             .apply();
                 }
-                unlock.run();
+                finishGate(group);
             });
             chipRow.addView(item, chipParams);
         }
         LinearLayout.LayoutParams chipRowParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        chipRowParams.topMargin = dp(18);
+        chipRowParams.topMargin = dp(20);
         content.addView(chipRow, chipRowParams);
 
-        EditText own = new EditText(this);
+        final EditText own = new EditText(this);
         own.setHint("Eigener Grund");
         own.setHintTextColor(Color.parseColor("#6E6E78"));
         own.setTextColor(Color.WHITE);
@@ -3367,104 +3946,91 @@ public class GuardService extends Service {
         own.setSingleLine(true);
         own.setFilters(new android.text.InputFilter[]{
                 new android.text.InputFilter.LengthFilter(WHY_TEXT_MAX)});
-
-        // Writing must be possible: the old field unlocked after three letters,
-        // so nobody could finish a sentence. "Weiter" saves the reason and
-        // unlocks the app; it is active from three letters.
-        final Button ownGo = outlineButton("Weiter", Color.parseColor("#C8FA4B"));
-        ownGo.setTextSize(15);
-        ownGo.setEnabled(false);
-        ownGo.setAlpha(0.4f);
-        own.addTextChangedListener(new android.text.TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                boolean ready = s != null && s.toString().trim().length() >= 3;
-                ownGo.setEnabled(ready);
-                ownGo.setAlpha(ready ? 1f : 0.4f);
-            }
-
-            @Override
-            public void afterTextChanged(android.text.Editable s) {
-            }
-        });
-        ownGo.setOnClickListener(v -> {
-            recordReason("", own.getText().toString(), group.name);
-            unlock.run();
-        });
-
-        LinearLayout ownRow = new LinearLayout(this);
-        ownRow.setOrientation(LinearLayout.HORIZONTAL);
-        ownRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        ownRow.addView(own, ownParams);
-        LinearLayout.LayoutParams goParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(46));
-        goParams.leftMargin = dp(8);
-        ownRow.addView(ownGo, goParams);
-        LinearLayout.LayoutParams ownRowParams = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams ownParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ownRowParams.topMargin = dp(14);
-        content.addView(ownRow, ownRowParams);
+        ownParams.topMargin = dp(14);
+        content.addView(own, ownParams);
 
-        String why = prefs.getString("reason", "");
-        if (!why.isEmpty()) {
-            TextView quote = text("„" + why + "“", 15, Color.parseColor("#C8FA4B"), false);
-            quote.setPadding(0, dp(16), 0, 0);
-            content.addView(quote);
-        }
-
-        LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setGravity(Gravity.BOTTOM);
-        footer.setPadding(dp(24), 0, dp(24), dp(30));
-
-        int opens = foreground == null ? 0 : opensToday(prefs, foreground);
-        int rate = Math.max(1, prefs.getInt("pushupRate", 5));
-        int owed = debtLeft();
-        String accountLine = owed > 0
-                ? "Schulden: " + owed + " Min · " + repsLabel(repsFor(owed, rate))
-                : "Noch " + left + " Min übrig";
-        TextView meta = text(accountLine + " · heute " + opens + "x geöffnet", 13,
-                Color.parseColor("#9A9AA4"), false);
-        footer.addView(meta, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        Button stop = button("Doch nicht", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
-        stop.setTextSize(18);
-        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
-        stopParams.topMargin = dp(16);
-        footer.addView(stop, stopParams);
-
-        keep.setEnabled(false);
-        keep.setAlpha(0.35f);
-        keep.setPadding(0, dp(18), 0, dp(6));
-        footer.addView(keep, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        stop.setOnClickListener(v -> {
-            dismiss.run();
-            if (foreground != null) recordStat(foreground, labelOf(foreground), "resisted");
-            exitToHome(group);
+        final Button go = button("Weiter zur App", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        go.setTextSize(18);
+        go.setOnClickListener(v -> {
+            recordReason("", own.getText().toString(), group.name);
+            finishGate(group);
         });
+        LinearLayout.LayoutParams goParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
+        goParams.topMargin = dp(16);
+        content.addView(go, goParams);
+
+        TextView skip = text("Ohne Antwort weiter", 13, Color.parseColor("#9A9AA4"), false);
+        skip.setPadding(0, dp(16), 0, dp(6));
+        skip.setOnClickListener(v -> finishGate(group));
+        content.addView(skip, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER));
-        root.addView(footer, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group.id, true);
+        focusAndType(own, root);
+    }
 
-        addOverlay(root, "pause", group.id, true);
-        // Waiting it out carries on without a limit, as before.
-        overlayHandler.postDelayed(() -> {
-            if ("pause".equals(overlayKind)) removeOverlay();
-        }, 20_000L);
+    /** The flow ends here: the app is usable, the session clock starts again. */
+    private void finishGate(Group group) {
+        setGateStep("done");
+        lastPauseAt = System.currentTimeMillis();
+        prefs.edit()
+                .putLong("visitStart", System.currentTimeMillis())
+                .apply();
+        removeOverlay();
+        if (group == null) exitToHome(null);
+        else refresh(this);
+    }
+
+    /** One short buzz for a wrong answer or a countdown step. */
+    private void vibrate(int millis) {
+        try {
+            Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (vibrator == null || !vibrator.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(
+                        Math.max(10, millis), VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                vibrator.vibrate(Math.max(10, millis));
+            }
+        } catch (Exception ignored) {
+            // no vibrator, no problem
+        }
+    }
+
+    /** A short left-right shake for a wrong answer. */
+    private void shake(View view) {
+        if (animationsOff()) return;
+        final int step = dp(8);
+        view.animate().translationX(step).setDuration(50L)
+                .withEndAction(() -> view.animate().translationX(-step).setDuration(50L)
+                        .withEndAction(() -> view.animate().translationX(0).setDuration(50L).start())
+                        .start())
+                .start();
+    }
+
+    /** Request the field and the number keyboard, after the window exists. */
+    private void focusAndType(final EditText input, final View root) {
+        final Runnable show = () -> {
+            if (overlay == null || input.getWindowToken() == null) return;
+            try {
+                input.requestFocus();
+                InputMethodManager keyboard =
+                        (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            } catch (Exception ignored) {
+                // the field still works with a tap
+            }
+        };
+        // Two tries: Samsung needs the second one after the window is settled.
+        root.postDelayed(show, 150L);
+        root.postDelayed(show, 400L);
     }
 
     /** The small lime pill near the bottom: five and one minute left. */

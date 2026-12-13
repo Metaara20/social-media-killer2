@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SETTINGS } from "../src/lib/store";
 import {
+  gateSummary,
   goalsSummary,
   groupsSummary,
   limitsSummary,
@@ -21,10 +22,17 @@ describe("settings summaries", () => {
     expect(groupsSummary([])).toBe("0 Gruppen · 0 Min");
   });
 
-  test("pauses name the type, the range and the breath interval", () => {
-    expect(pauseSummary(settings)).toBe("Atmen · 10–60 Sek · Atem alle 10 Min");
-    expect(pauseSummary({ ...settings, breakEvery: 0 })).toBe("Atmen · 10–60 Sek · Atem aus");
+  test("pauses name the gate, the range and the breath interval", () => {
+    expect(pauseSummary(settings)).toBe("Tor nach 10 Min · 10–60 Sek · Atem alle 10 Min");
+    expect(pauseSummary({ ...settings, breakEvery: 0 })).toBe("Tor nach 10 Min · 10–60 Sek · Atem aus");
     expect(pauseSummary({ ...settings, pauseBaseSeconds: 15 })).toContain("15–60 Sek");
+    expect(pauseSummary({ ...settings, openPause: "off" })).toContain("Tor aus");
+  });
+
+  test("the gate summary names the session and the why question", () => {
+    expect(gateSummary(settings)).toBe("Tor nach 10 Min · Warum an");
+    expect(gateSummary({ ...settings, whyEnabled: false })).toContain("Warum aus");
+    expect(gateSummary({ ...settings, openPause: "off" })).toBe("Tor aus · Warum aus");
   });
 
   test("training names the push-up rate and the depth", () => {

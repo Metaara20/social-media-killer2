@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { daysAgo, emptyDay, useApp } from "../lib/store";
+import { AccountCard } from "../components/AccountCard";
+import { accountView, remainingDebt, type AccountView } from "../lib/accountView";
+import { balanceOf, daysAgo, debtOf, emptyDay, useApp } from "../lib/store";
 import { dateShort, timeShort, weekdayShort } from "../lib/format";
 import { ACTIVITIES } from "../lib/types";
 import { guardReasons, guardStats, isNativeApp, type GuardDayStat } from "../lib/guard";
@@ -14,6 +16,60 @@ import {
   weeklyReview,
   type StatDay,
 } from "../lib/stats";
+
+/**
+ * Today's account, the same card as the home screen. The numbers are only
+ * passed through `accountView` — the guard stays the one ledger.
+ */
+function KontoBlock({ view }: { view: AccountView | null }) {
+  return (
+    <section className="stats-konto" aria-label="Konto">
+      <span className="label">Konto heute</span>
+      <AccountCard view={view} />
+    </section>
+  );
+}
+
+/** Today's account from the guard's own day row. */
+function guardAccountView(day: GuardDayStat | undefined, rate: number): AccountView | null {
+  if (!day) return null;
+  const earned = Math.max(0, day.earned + day.earnedAlt);
+  const debtStart = Math.max(0, day.debt);
+  return accountView({
+    limit: Math.max(0, day.limit),
+    carry: Math.max(0, day.carry),
+    earned,
+    borrowed: Math.max(0, day.borrowed),
+    debtStart,
+    debt: remainingDebt(debtStart, earned, day.carry, day.borrowed),
+    used: Math.max(0, day.used),
+    allowed: Math.max(0, day.allowed),
+    left: Math.max(0, day.allowed - day.used),
+    rate,
+  });
+}
+
+/** Today's account from the browser's own day record. */
+function webAccountView(
+  day: { budget: number; earned: number; used: number; borrowed: number },
+  free: number,
+  debt: number,
+  rate: number,
+): AccountView {
+  return accountView({
+    limit: day.budget,
+    carry: 0,
+    earned: day.earned,
+    borrowed: day.borrowed,
+    debtStart: debt,
+    debt,
+    used: day.used,
+    // Same arithmetic as the home card: what is free plus what is used.
+    allowed: day.used + free,
+    left: free,
+    rate,
+  });
+}
 
 function Tiles({ items }: { items: { value: string; label: string }[] }) {
   return (
@@ -197,6 +253,8 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
   });
   const thisWeek = rows.slice(7);
   const today = rows[rows.length - 1];
+  const todayGuard = (days ?? []).find((day) => day.day === today.day);
+  const konto = <KontoBlock view={guardAccountView(todayGuard, settings.perRep.pushup)} />;
   const todayTotals = dayTotals([today]);
   const weekTotals = dayTotals(thisWeek);
   const partyWeek = partyMinutes(thisWeek);
@@ -221,10 +279,18 @@ function GuardStats({ onTrain }: { onTrain?: () => void }) {
     );
   }
 
-  if (empty) return <EmptyStats onTrain={onTrain} />;
+  if (empty) {
+    return (
+      <>
+        {konto}
+        <EmptyStats onTrain={onTrain} />
+      </>
+    );
+  }
 
   return (
     <>
+      {konto}
       <Tiles
         items={[
           { value: `${todayTotals.opens}`, label: "Heute geöffnet" },
@@ -318,6 +384,11 @@ function WebStats() {
   const partyWeek = partyMinutes(week);
   const activeDays = week.filter((day) => day.used + day.earned + (day.party ?? 0) > 0).length || 1;
   const today = rows[rows.length - 1];
+  const konto = (
+    <KontoBlock
+      view={webAccountView(today, Math.max(0, balanceOf(state)), debtOf(state), state.settings.perRep.pushup)}
+    />
+  );
   const todayReps = ACTIVITIES.reduce((sum, activity) => sum + today.reps[activity.id], 0);
   const trained = rows.filter((day) => ACTIVITIES.some((activity) => day.reps[activity.id] > 0)).length;
   const weekReps = rows.reduce(
@@ -326,10 +397,18 @@ function WebStats() {
   );
   const empty = weekTotals.used + weekTotals.earned + weekReps + partyWeek === 0;
 
-  if (empty) return <EmptyStats web />;
+  if (empty) {
+    return (
+      <>
+        {konto}
+        <EmptyStats web />
+      </>
+    );
+  }
 
   return (
     <>
+      {konto}
       <Tiles
         items={[
           { value: `${weekTotals.opens}`, label: "Öffnungen" },

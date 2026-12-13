@@ -37,8 +37,21 @@ bleibt die Karte „E-Mails aufräumen" versteckt. Du brauchst etwa 20 Minuten.
    `VITE_GMAIL_CLIENT_ID=1234567890-abc.apps.googleusercontent.com`
    Committe diese Datei nie. Die App liest nur diesen Wert.
 
-10. Baue die App neu und starte sie. Verbinde dich in den Einstellungen mit
-    Google. Erst danach erscheint „E-Mails aufräumen".
+10. Baue die App neu und starte sie. Öffne „Einstellungen" → „Konto &
+    Geräte" und tippe auf „Google verbinden". Google zeigt den Kontowähler
+    (Credential Manager) und danach einmal die Zustimmung für Gmail. Erst
+    danach erscheint „E-Mails aufräumen".
+
+Was die App dann macht:
+
+- Am Tor: „5 E-Mails aufräumen" (3–10 einstellbar). Eine Mail pro Karte mit
+  Absender, Betreff, einer Vorschauzeile und dem Datum.
+- Knöpfe: „Löschen" (Papierkorb), „Archivieren", „Behalten".
+  „Rückgängig" gilt 5 Sekunden für die letzte Aktion.
+- Unter „Zeit zurückholen": dieselben Karten mit Gutschrift. 20 Sekunden pro
+  Mail, als ganze Minuten (3 Mails = 1 Minute), höchstens 10 Minuten am Tag.
+  Dieselbe Mail zahlt nur einmal.
+- Filter: Posteingang, nur Werbung oder älter als 30 Tage.
 
 Hinweise:
 
@@ -48,4 +61,10 @@ Hinweise:
   in den Einstellungen neu an. Das ist normal und kein Fehler.
 - „Löschen" verschiebt eine Mail in den Papierkorb. Endgültig löschen kann
   die App nicht. 30 Tage lang ist die Mail wiederherstellbar.
-- Der Abmelden-Knopf in den Einstellungen löscht das Token vom Gerät.
+- Der Abmelden-Knopf in den Einstellungen löscht das Token vom Gerät und
+  meldet es bei Google ab.
+- Das Token liegt verschlüsselt in einem Speicher, dessen Schlüssel im
+  Android-Keystore bleibt. Es wird nie geloggt und nie ins Repo geschrieben.
+- Fehler (offline, 401, 429) erscheinen als kurze Meldung. Bei 429 fragt die
+  App genau einmal erneut. Ist keine Mail da, sagt sie „Nichts zu tun" und
+  bietet die anderen Wege an.

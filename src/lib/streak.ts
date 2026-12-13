@@ -9,6 +9,8 @@ export interface StreakDay {
   used: number;
   /** Minutes the day allowed (limit + earned, plus any free credit). */
   allowed: number;
+  /** Part of `allowed` that was borrowed. It does not count as a good day. */
+  borrowed?: number;
 }
 
 export interface StreakResult {
@@ -22,11 +24,17 @@ export interface StreakResult {
   broke: boolean;
 }
 
+/**
+ * A day counts when it stayed inside its own limit. Using the limit up
+ * exactly still counts; borrowed minutes do not, because they are not
+ * earned. The old `used < allowed` broke the series of everyone who used
+ * the last minute.
+ */
 export function dayUnderLimit(day: StreakDay): boolean {
-  const allowed = Math.max(0, Math.round(day.allowed));
+  const own = Math.max(0, Math.round(day.allowed) - Math.max(0, Math.round(day.borrowed ?? 0)));
   const used = Math.max(0, Math.round(day.used));
-  if (allowed <= 0) return used === 0;
-  return used < allowed;
+  if (own <= 0) return used === 0;
+  return used <= own;
 }
 
 /**

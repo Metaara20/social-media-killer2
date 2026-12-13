@@ -319,7 +319,7 @@ export function LearnView({ onBack, onOpenSettings }: { onBack: () => void; onOp
             </p>
             <p className="tiny">
               Nachsprechen wird nur verglichen, wenn die Spracherkennung verfügbar ist. Sie ist ein Anhaltspunkt, kein
-              Urteil – ohne Berechtigung wird die Aufgabe einfach übersprungen.
+              Urteil. Drei Versuche sind erlaubt; ohne Mikrofon führt „Ohne Mikrofon weiter“ die Karte weiter.
             </p>
           </section>
 

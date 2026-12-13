@@ -30,6 +30,8 @@ export interface AccountNumbers {
   left: number;
   /** Minutes one repetition is worth. */
   rate: number;
+  /** Most debt the account may hold (optional; the guard owns it). */
+  maxDebt?: number;
 }
 
 export interface AccountView extends AccountNumbers {
@@ -71,7 +73,8 @@ export function repsLabel(count: number): string {
 export function accountView(input: AccountNumbers): AccountView {
   const rate = Math.max(1, Math.round(input.rate) || 1);
   const debtStart = whole(input.debtStart);
-  const debt = Math.min(debtStart, whole(input.debt));
+  // The guard's number is the truth; clamping it here would be a second sum.
+  const debt = whole(input.debt);
   const paid = Math.max(0, debtStart - debt);
   const free = whole(input.left);
   return {
@@ -148,6 +151,83 @@ export function accountBreakdown(view: AccountView): AccountLine[] {
     lines.push({ label: "über deinem Limit genutzt", value: view.used - usedShown, info: true });
   }
   return lines;
+}
+
+/**
+ * The one account card, line by line, always in the same order.
+ *
+ * "Heute erlaubt" is limit + earned + carry, as the settings name it. Borrowed
+ * minutes get their own line, and the part of the debt that today's allowance
+ * has to hold is taken off once. Any shared credit the guard grants on top
+ * lands in "Heute erlaubt" so the four counting rows always add up to "Rest".
+ * "Schulden gesamt" and "Abzug um Mitternacht" explain, they do not count.
+ */
+export function accountLines(view: AccountView): AccountLine[] {
+  const base = view.limit + view.earned + view.carry;
+  const borrowed = view.borrowed;
+  const debtTaken = Math.min(view.debtStart, Math.max(0, base) + borrowed);
+  const usedShown = Math.min(view.used, Math.max(0, view.allowed));
+  // Shared credit (for example the maths minutes) is not part of the three
+  // named parts; it still belongs to what the day allows.
+  const extra = Math.max(0, view.free + usedShown + debtTaken - borrowed - base);
+  const todayAllowed = Math.max(0, base) + extra;
+  return [
+    { label: "Heute erlaubt", value: todayAllowed },
+    { label: "Heute benutzt", value: -usedShown },
+    { label: "Heute geborgt", value: borrowed },
+    { label: "Schulden aus gestern", value: -debtTaken },
+    { label: "Schulden gesamt", value: view.debt, info: true },
+    { label: "Abzug um Mitternacht", value: view.debt, info: true },
+    { label: "Rest", value: view.free, info: true },
+  ];
+}
+
+/** What is still open, in one plain sentence. Never a scolding. */
+export function debtSentence(view: AccountView): string {
+  if (!view.hasDebt) return "Keine Schulden.";
+  const fromYesterday = Math.min(view.debtStart, view.debt);
+  const fromToday = Math.min(view.borrowed, Math.max(0, view.debt - fromYesterday));
+  const parts: string[] = [];
+  if (fromYesterday > 0) parts.push(`${fromYesterday} von gestern`);
+  if (fromToday > 0) parts.push(`${fromToday} von heute`);
+  const split = parts.length > 0 ? `: ${parts.join(", ")}` : "";
+  return (
+    `Du schuldest ${view.debt} Min${split}. ` +
+    "Sie kommen morgen vom Limit weg. Mit Training oder Vokabeln zahlst du sie jetzt ab."
+  );
+}
+
+/**
+ * A credit, said in one line. The guard pays debt first, so most credits are
+ * partly or fully a debt payment; the card must say which.
+ */
+export function creditNote(minutes: number, debtBefore: number, debtAfter: number): string {
+  const given = whole(minutes);
+  if (given === 0) return "Keine Minuten gutgeschrieben.";
+  const paid = Math.max(0, Math.min(given, whole(debtBefore) - whole(debtAfter)));
+  const words = given === 1 ? "1 Min gutgeschrieben" : `${given} Min gutgeschrieben`;
+  if (paid === 0) return `${words}, nichts für Schulden.`;
+  return `${words}, davon ${paid} für Schulden.`;
+}
+
+/** 0…1 of the maximum: debt against the debt cap, else usage against the day. */
+export function debtBarFraction(view: AccountView): number {
+  if (view.hasDebt) {
+    const cap = Math.max(0, Math.round(view.maxDebt ?? 0));
+    if (cap > 0) return Math.min(1, Math.max(0, view.debt / cap));
+    if (view.debtStart > 0) return Math.min(1, Math.max(0, view.debt / view.debtStart));
+    return 1;
+  }
+  if (view.allowed <= 0) return 0;
+  return Math.min(1, Math.max(0, view.used / view.allowed));
+}
+
+/** ok under 80 %, warn from 80 %, full at the maximum. */
+export function debtTone(view: AccountView): "ok" | "warn" | "full" {
+  const ratio = debtBarFraction(view);
+  if (ratio >= 1) return "full";
+  if (ratio >= 0.8) return "warn";
+  return "ok";
 }
 
 /**

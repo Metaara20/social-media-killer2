@@ -8,11 +8,22 @@ import {
   updateSettings,
   useApp,
 } from "../lib/store";
-import { ACTIVITIES, type ActivityId, type OpenPauseType, type PushupDepth } from "../lib/types";
+import { ACTIVITIES, type ActivityId, type PushupDepth } from "../lib/types";
+import {
+  MATH_DIFFICULTY_LABEL,
+  MATH_KINDS,
+  MATH_SECONDS,
+  type MathDifficulty,
+} from "../lib/math";
 import { PUSHUP_DEPTHS } from "../lib/counting";
 import {
   clearLockImage,
   clearReasonImage,
+  gmailConfigured,
+  gmailError,
+  gmailSignIn,
+  gmailSignOut,
+  gmailStatus,
   guardStatus,
   hasCustomLockImage,
   hasReasonImage,
@@ -24,6 +35,7 @@ import {
   resetGuardAccount,
   startGuard,
   stopGuard,
+  type GmailStatus,
   type GuardStatus,
 } from "../lib/guard";
 import { GuardApps } from "../components/GuardApps";
@@ -44,6 +56,7 @@ import {
   groupsSummary,
   learnSummary,
   limitsSummary,
+  mathSummary,
   partySummary,
   pauseSummary,
   trainingSummary,
@@ -53,14 +66,7 @@ import { tapFeedback } from "../lib/haptics";
 
 const APK_FALLBACK = "https://metaara20.github.io/social-media-killer2/social-media-killer.apk";
 
-const PAUSE_TYPES: { id: OpenPauseType; label: string; hint: string }[] = [
-  { id: "breath", label: "Atmen", hint: "Ein Kreis atmet mit dir. Danach kommt die Absichtsfrage." },
-  { id: "mirror", label: "Spiegel", hint: "Die Frontkamera zeigt kurz dein Gesicht. Danach kommt die Absichtsfrage." },
-  { id: "task", label: "Aufgabe", hint: "Eine kleine Rechenaufgabe vor dem Scrollen. Danach kommt die Absichtsfrage." },
-  { id: "off", label: "Aus", hint: "Keine Extra-Pause. Die Absichtsfrage kommt trotzdem bei jedem Öffnen." },
-];
-
-type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "learn" | "account";
+type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "learn" | "math" | "account";
 
 function HourSelect({
   label,
@@ -222,10 +228,12 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [guard, setGuard] = useState<GuardStatus | null>(null);
   const [customImage, setCustomImage] = useState(false);
   const [reasonImage, setReasonImage] = useState(false);
+  const [google, setGoogle] = useState<GmailStatus | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleNote, setGoogleNote] = useState("");
   const { settings } = state;
   const native = isNativeApp();
   const apkUrl = native ? APK_FALLBACK : new URL("social-media-killer.apk", document.baseURI).href;
-  const pause = PAUSE_TYPES.find((item) => item.id === settings.openPause) ?? PAUSE_TYPES[0];
   const debtLimit = useDelayedAction(LIMIT_WAIT_SECONDS);
   const trainingLimit = useDelayedAction(LIMIT_WAIT_SECONDS);
 
@@ -248,6 +256,9 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
       });
       void hasReasonImage().then((custom) => {
         if (alive) setReasonImage(custom);
+      });
+      void gmailStatus().then((next) => {
+        if (alive) setGoogle(next);
       });
     };
     refresh();
@@ -290,6 +301,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     { id: "limits", label: "Borgen & Nachtsperre", emoji: "⏳", summary: limitsSummary(settings) },
     { id: "goals", label: "Ziele & Warum", emoji: "🎯", summary: goalsSummary(settings) },
     { id: "learn", label: "Lernen", emoji: "🇻🇳", summary: learnSummary(settings) },
+    { id: "math", label: "Kopfrechnen", emoji: "🧮", summary: mathSummary(settings) },
     { id: "account", label: "Konto & Geräte", emoji: "🔐", summary: accountSummary(settings, guard, native) },
   ];
   const current = sections.find((item) => item.id === section);
@@ -355,35 +367,28 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           {section === "pauses" && (
             <>
               <section className="card">
-                <span className="label">Pause beim Öffnen</span>
+                <span className="label">Ein Ablauf: das Tor</span>
                 <p className="note">
-                  Sobald eine überwachte App in den Vordergrund kommt, liegt kurz etwas davor — bevor du scrollen
-                  kannst.
+                  Jede überwachte App zeigt zuerst dasselbe Tor: tief atmen, 5 Rechenaufgaben oder „Doch nicht“. Danach
+                  kommt die Frage „Warum?“ und dann „Weiter zur App“.
                 </p>
-                <div className="chips">
-                  {PAUSE_TYPES.map((item) => (
-                    <button
-                      key={item.id}
-                      className={`chip ${settings.openPause === item.id ? "active" : ""}`}
-                      onClick={() => updateSettings({ openPause: item.id })}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="tiny">{pause.hint}</p>
+                <Toggle
+                  label="Tor beim Öffnen zeigen"
+                  checked={settings.openPause !== "off"}
+                  onChange={(on) => updateSettings({ openPause: on ? "breath" : "off" })}
+                />
                 <Range
-                  label="Dauer der Öffnungspause"
-                  value={settings.pauseOpenSeconds}
-                  min={3}
-                  max={15}
+                  label="Tor erneut nach"
+                  value={settings.sessionMinutes}
+                  min={1}
+                  max={60}
                   step={1}
-                  suffix="Sek"
-                  onChange={(pauseOpenSeconds) => updateSettings({ pauseOpenSeconds })}
+                  suffix="Min"
+                  onChange={(sessionMinutes) => updateSettings({ sessionMinutes })}
                 />
                 <p className="tiny">
-                  Kein eigener Zähler und keine zweite Wartezeit: Es bleibt bei dieser kurzen Pause. Nur die Stufe
-                  unten verlängert sie um je {settings.pauseStepSeconds} s.
+                  So lange darf eine Sitzung laufen, bevor das Tor wiederkommt. Ein laufender Schritt wird nie
+                  unterbrochen.
                 </p>
                 <Range
                   label="Nicht erneut zeigen, wenn du innerhalb von"
@@ -394,7 +399,32 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   suffix={settings.pauseSkipMinutes === 0 ? "aus" : "Min"}
                   onChange={(pauseSkipMinutes) => updateSettings({ pauseSkipMinutes })}
                 />
-                <p className="tiny">Bei 0 erscheint die Pause bei jedem Öffnen.</p>
+                <p className="tiny">Bei 0 erscheint das Tor bei jedem Öffnen.</p>
+              </section>
+
+              <section className="card">
+                <Toggle
+                  label="Frage nach dem Warum"
+                  checked={settings.whyEnabled}
+                  onChange={(whyEnabled) => updateSettings({ whyEnabled })}
+                />
+                <p className="note">
+                  Nach einem geschafften Weg fragt die App „Warum öffnest du …?“. Die Antwort landet im Protokoll in der
+                  Statistik. Ausschalten entfernt nur die Frage, nicht den Weg.
+                </p>
+                <Range
+                  label="Atmen beginnt bei"
+                  value={settings.pauseOpenSeconds}
+                  min={3}
+                  max={15}
+                  step={1}
+                  suffix="Sek"
+                  onChange={(pauseOpenSeconds) => updateSettings({ pauseOpenSeconds })}
+                />
+                <p className="tiny">
+                  Nur „Weiter“ nach dem Atmen verlängert die nächste Pause um {settings.pauseStepSeconds} s. „Doch
+                  nicht“ nicht.
+                </p>
               </section>
 
               <section className="card">
@@ -849,6 +879,139 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
             </>
           )}
 
+          {section === "math" && (
+            <>
+              <section className="card">
+                <span className="label">Arten</span>
+                <p className="note">
+                  Jede eingeschaltete Art kann in einer Runde vorkommen. Mindestens eine bleibt an.
+                </p>
+                <div className="chips">
+                  {MATH_KINDS.map((kind) => (
+                    <button
+                      key={kind.id}
+                      className={`chip ${settings.mathKinds.includes(kind.id) ? "active" : ""}`}
+                      onClick={() => {
+                        const on = settings.mathKinds.includes(kind.id);
+                        const next = on
+                          ? settings.mathKinds.filter((entry) => entry !== kind.id)
+                          : [...settings.mathKinds, kind.id];
+                        if (next.length > 0) updateSettings({ mathKinds: next });
+                      }}
+                    >
+                      {kind.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="card">
+                <span className="label">Schwierigkeit</span>
+                <div className="chips">
+                  {(Object.keys(MATH_DIFFICULTY_LABEL) as MathDifficulty[]).map((level) => (
+                    <button
+                      key={level}
+                      className={`chip ${settings.mathDifficulty === level ? "active" : ""}`}
+                      onClick={() => updateSettings({ mathDifficulty: level })}
+                    >
+                      {MATH_DIFFICULTY_LABEL[level]}
+                    </button>
+                  ))}
+                </div>
+                <p className="tiny">
+                  Leicht: Plus und Minus bis 50, Mal bis 10×10. Normal: bis 100, Mal bis 12×12. Schwer: größere
+                  Zahlen. Geteilt geht immer ganzzahlig auf, nie durch null.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Runde</span>
+                <div className="chips">
+                  {MATH_SECONDS.map((seconds) => (
+                    <button
+                      key={seconds}
+                      className={`chip ${settings.mathSeconds === seconds ? "active" : ""}`}
+                      onClick={() => updateSettings({ mathSeconds: seconds })}
+                    >
+                      {seconds / 60} Min
+                    </button>
+                  ))}
+                </div>
+                <Range
+                  label="Richtige für eine Minute"
+                  value={settings.mathPerCorrect}
+                  min={1}
+                  max={20}
+                  step={1}
+                  suffix="richtig"
+                  onChange={(mathPerCorrect) => updateSettings({ mathPerCorrect })}
+                />
+                <Range
+                  label="Höchstens am Tag"
+                  value={settings.mathMaxMinutes}
+                  min={0}
+                  max={30}
+                  step={1}
+                  suffix={settings.mathMaxMinutes === 0 ? "aus" : "Min"}
+                  onChange={(mathMaxMinutes) => updateSettings({ mathMaxMinutes })}
+                />
+                <p className="tiny">
+                  Jede richtige Antwort zählt sofort. Nach dem Ende steht die Zahl der richtigen Aufgaben und die
+                  Gutschrift da. Ist die Obergrenze erreicht, übt das Spiel weiter, ohne Minuten zu geben.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Nach der Atempause</span>
+                <div className="chips">
+                  {(
+                    [
+                      { id: "auto", label: "Automatisch" },
+                      { id: "direct", label: "Direkt entscheiden" },
+                      { id: "task", label: "Erst eine Aufgabe" },
+                    ] as const
+                  ).map((choice) => (
+                    <button
+                      key={choice.id}
+                      className={`chip ${settings.afterBreath === choice.id ? "active" : ""}`}
+                      onClick={() => updateSettings({ afterBreath: choice.id })}
+                    >
+                      {choice.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="tiny">
+                  „Automatisch“ zeigt die Auswahl nach dem Atmen, wenn weniger als 10 Minuten übrig sind. Sonst kommt
+                  „Weiterschauen“ direkt.
+                </p>
+                <Range
+                  label="Wartezeit ab dem 3. Borgen"
+                  value={settings.borrowWaitSeconds}
+                  min={0}
+                  max={60}
+                  step={5}
+                  suffix={settings.borrowWaitSeconds === 0 ? "aus" : "Sek"}
+                  onChange={(borrowWaitSeconds) => updateSettings({ borrowWaitSeconds })}
+                />
+                <p className="tiny">
+                  Gilt für das Borgen auf dem Sperrbild. Bei 0 ist es sofort möglich, solange das Schuldenlimit es
+                  erlaubt.
+                </p>
+              </section>
+
+              <section className="card">
+                <Toggle
+                  label="Falsche Antwort wiederholen"
+                  checked={settings.mathRepeatWrong}
+                  onChange={(mathRepeatWrong) => updateSettings({ mathRepeatWrong })}
+                />
+                <p className="tiny">
+                  An: dieselbe Aufgabe bleibt nach einem Fehler stehen. Aus (Standard): die nächste Aufgabe kommt.
+                </p>
+              </section>
+            </>
+          )}
+
           {section === "account" && (
             <>
               <PinSection saved={settings.pin} protect={protect} onChange={(pin) => updateSettings({ pin })} />
@@ -876,6 +1039,96 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 <p className="tiny">
                   Die Party zählt nicht als Schulden und bricht die Serie nicht. Sie erscheint in der Statistik als
                   Party-Zeit.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Google</span>
+                {!gmailConfigured() ? (
+                  <>
+                    <p className="note">
+                      Dieses Build hat keine Google-Client-ID. „E-Mails aufräumen“ erscheint nicht.
+                    </p>
+                    <p className="tiny">
+                      Die Anmeldung braucht ein eigenes Google-Cloud-Projekt und eine Android-Client-ID. Die Anleitung
+                      steht in docs/gmail-setup.md.
+                    </p>
+                  </>
+                ) : google?.connected ? (
+                  <>
+                    <p className="note">Verbunden mit {google.email}.</p>
+                    <p className="tiny">Am Tor und unter „Zeit zurückholen“ erscheint jetzt die Mail-Option.</p>
+                    <button
+                      className="btn ghost"
+                      disabled={googleBusy}
+                      onClick={() =>
+                        protect(() => {
+                          setGoogleBusy(true);
+                          setGoogleNote("");
+                          void gmailSignOut()
+                            .then((next) => setGoogle(next))
+                            .finally(() => setGoogleBusy(false));
+                        }, "Google trennen")
+                      }
+                    >
+                      Google trennen
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="note">
+                      Noch nicht verbunden. Ohne Verbindung bleibt die Mail-Option verborgen.
+                    </p>
+                    <button
+                      className="btn primary"
+                      disabled={googleBusy || !native}
+                      onClick={() => {
+                        setGoogleBusy(true);
+                        setGoogleNote("");
+                        void gmailSignIn()
+                          .then((next) => {
+                            if (next) setGoogle(next);
+                          })
+                          .catch((error) => setGoogleNote(gmailError(error)))
+                          .finally(() => setGoogleBusy(false));
+                      }}
+                    >
+                      {googleBusy ? "Google wird gefragt …" : "Google verbinden"}
+                    </button>
+                    {!native && <p className="tiny">Die Anmeldung geht nur in der Android-App.</p>}
+                  </>
+                )}
+                {googleNote && <p className="tiny neg">{googleNote}</p>}
+
+                <Range
+                  label="Mails pro Weg"
+                  value={settings.mailCount}
+                  min={3}
+                  max={10}
+                  step={1}
+                  suffix="Mails"
+                  onChange={(mailCount) => updateSettings({ mailCount })}
+                />
+                <div className="chips">
+                  {(
+                    [
+                      { id: "inbox", label: "Posteingang" },
+                      { id: "promotions", label: "Nur Werbung" },
+                      { id: "old30", label: "Älter als 30 Tage" },
+                    ] as const
+                  ).map((choice) => (
+                    <button
+                      key={choice.id}
+                      className={`chip ${settings.mailFilter === choice.id ? "active" : ""}`}
+                      onClick={() => updateSettings({ mailFilter: choice.id })}
+                    >
+                      {choice.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="tiny">
+                  Eine bearbeitete Mail gibt 20 Sekunden, als ganze Minuten. Höchstens 10 Minuten am Tag. Löschen
+                  verschiebt nur in den Papierkorb.
                 </p>
               </section>
 

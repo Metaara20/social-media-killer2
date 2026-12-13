@@ -18,6 +18,7 @@ import {
   type StartState,
 } from "../lib/countdown";
 import { ACTIVITIES, type ActivityDef, type ActivityId, type PushupDepth } from "../lib/types";
+import { StartCountdown } from "./StartCountdown";
 
 interface Props {
   activity: ActivityDef;
@@ -231,14 +232,10 @@ export function CameraTrainer({
     }
   };
 
-  // 3 – 2 – 1: one vibration and one tone per number.
+  // 3 – 2 – 1: one tone per number. The buzz comes from StartCountdown, so
+  // there is exactly one per number.
   useEffect(() => {
     if (start.phase !== "count") return;
-    try {
-      navigator.vibrate?.(120);
-    } catch {
-      // no vibration motor
-    }
     beep();
     const id = window.setTimeout(() => setStart((current) => countdownTick(current)), 900);
     return () => window.clearTimeout(id);
@@ -562,16 +559,13 @@ export function CameraTrainer({
                 </button>
               )}
               {start.phase === "count" && (
-                <>
-                  <div className="train-start-number">{start.left}</div>
-                  <button className="train-start-cancel" onClick={cancelStart}>
-                    Abbrechen
-                  </button>
-                </>
+                <button className="train-start-cancel" onClick={cancelStart}>
+                  Abbrechen
+                </button>
               )}
-              {start.phase === "go" && <div className="train-start-number go">Los</div>}
             </div>
           )}
+          {!counts(start) && <StartCountdown phase={start.phase} left={start.left} />}
           {counts(start) && (
             <button className="train-done" onClick={onEnd}>
               Fertig

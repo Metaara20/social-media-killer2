@@ -11,14 +11,30 @@ const day = (patch: Partial<StreakDay> = {}): StreakDay => ({
 describe("the series", () => {
   test("a day under the limit counts", () => {
     expect(dayUnderLimit(day())).toBe(true);
-    expect(dayUnderLimit(day({ used: 60 }))).toBe(false);
     expect(dayUnderLimit(day({ used: 61 }))).toBe(false);
     expect(dayUnderLimit(day({ used: 0, allowed: 0 }))).toBe(true);
     expect(dayUnderLimit(day({ used: 1, allowed: 0 }))).toBe(false);
   });
 
-  test("three days under the limit in a row", () => {
-    const result = computeStreak([day(), day(), day()]);
+  test("using the limit up exactly still counts", () => {
+    // The old rule ended the series for everyone who used the last minute.
+    expect(dayUnderLimit(day({ used: 60, allowed: 60 }))).toBe(true);
+    expect(dayUnderLimit(day({ used: 60.4, allowed: 60 }))).toBe(true);
+    expect(dayUnderLimit(day({ used: 60.6, allowed: 60 }))).toBe(false);
+  });
+
+  test("borrowed minutes are not earned and break the day", () => {
+    // 75 allowed of which 15 were borrowed: the own limit is 60.
+    expect(dayUnderLimit(day({ used: 60, allowed: 75, borrowed: 15 }))).toBe(true);
+    expect(dayUnderLimit(day({ used: 61, allowed: 75, borrowed: 15 }))).toBe(false);
+    // Everything allowed was borrowed: the own limit is zero.
+    expect(dayUnderLimit(day({ used: 15, allowed: 15, borrowed: 15 }))).toBe(false);
+    expect(dayUnderLimit(day({ used: 0, allowed: 15, borrowed: 15 }))).toBe(true);
+    expect(dayUnderLimit(day({ used: 1, allowed: 15, borrowed: 15 }))).toBe(false);
+  });
+
+  test("three days at or under the limit in a row", () => {
+    const result = computeStreak([day(), day({ used: 60 }), day()]);
     expect(result.count).toBe(3);
     expect(result.today).toBe(true);
     expect(result.broke).toBe(false);
@@ -32,9 +48,11 @@ describe("the series", () => {
     expect(result.broke).toBe(true);
   });
 
-  test("the best series is remembered", () => {
+  test("the best series is remembered past a migration", () => {
     const result = computeStreak([day(), day()], 7);
     expect(result.best).toBe(7);
+    // A fresh store with no days keeps the saved best.
+    expect(computeStreak([], 7).best).toBe(7);
   });
 
   test("yesterday over the limit is not a broken series today", () => {

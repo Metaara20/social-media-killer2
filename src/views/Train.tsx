@@ -11,7 +11,7 @@ import {
   refreshGuard,
   startGuard,
 } from "../lib/guard";
-import { repsFor, splitLines, splitTraining } from "../lib/accountView";
+import { creditNote, repsFor, splitLines, splitTraining } from "../lib/accountView";
 
 const ACTIVITY_KEY = "smk.lastActivity";
 
@@ -216,6 +216,7 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
           <p className="train-end-sub">
             {sessionReps} {sessionReps === 1 ? "Wiederholung" : "Wiederholungen"} = {split.earned} Min verdient
           </p>
+          <p className="train-end-sub">{creditNote(split.earned, debtAtStart, split.debtLeft)}</p>
 
           <div className="train-split">
             {splitLines(split).map((line) => (

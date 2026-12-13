@@ -8,6 +8,9 @@ export type AfterBreath = "auto" | "direct" | "task";
 /** How far a push-up has to go before it counts. */
 export type PushupDepth = "easy" | "normal" | "strict";
 
+/** Which mails the "aufräumen" card offers. */
+export type MailFilter = "inbox" | "promotions" | "old30";
+
 /** What covers the screen for a moment when a watched app opens. */
 export type OpenPauseType = "off" | "breath" | "mirror" | "intent" | "task";
 
@@ -138,6 +141,16 @@ export interface Settings {
   borrowWaitSeconds: number;
   /** After the breathing pause: decide at once, or do a task first. */
   afterBreath: AfterBreath;
+  /** Minutes in one visit before the gate comes again. */
+  sessionMinutes: number;
+  /** Ask "Warum öffnest du …?" after a finished way. */
+  whyEnabled: boolean;
+  /** A wrong maths answer repeats the same task instead of the next one. */
+  mathRepeatWrong: boolean;
+  /** How many mails one way asks for, 3 to 10. */
+  mailCount: number;
+  /** Which mails the card offers. */
+  mailFilter: MailFilter;
 }
 
 /** One Vietnamese item in the Leitner system. */

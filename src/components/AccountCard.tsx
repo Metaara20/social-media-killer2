@@ -1,20 +1,23 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
-  accountBreakdown,
-  accountProgressLabel,
+  accountLines,
   accountSubtitle,
+  debtBarFraction,
+  debtSentence,
+  debtTone,
   ringFraction,
   type AccountLine,
   type AccountView,
 } from "../lib/accountView";
 import { CountUp } from "./CountUp";
 
-/** One +/- line of the account. */
+/** One row of the account. The sign is part of the number, not decoration. */
 function Row({ line, index }: { line: AccountLine; index: number }) {
-  const sign = line.info ? "" : line.value > 0 ? "+" : line.value < 0 ? "−" : "";
+  // A row is a name and a number; only a deduction carries a sign.
+  const sign = !line.info && line.value < 0 ? "−" : "";
   return (
     <div
-      className={`account-row${line.info ? " info" : ""}`}
+      className={`account-row konto-row${line.info ? " info" : ""}`}
       style={{ animationDelay: `${index * 24}ms` }}
     >
       <span>{line.label}</span>
@@ -49,18 +52,27 @@ function Ring({ frac, tone, children }: { frac: number; tone: "lime" | "red"; ch
 }
 
 /**
- * The one big number, once. Without debt the green ring is the time that is
- * left and drains as the day is used; with debt the red ring fills while the
- * debt is paid off. The arithmetic hides behind a small link.
+ * The one account, always the same card: the big number, one plain sentence,
+ * a bar against the maximum, then the same rows in the same order. The card
+ * never calculates a second account; every number comes from `AccountView`.
  */
 export function AccountCard({ view }: { view: AccountView | null }) {
-  const [open, setOpen] = useState(false);
   if (!view) return null;
-  const lines = accountBreakdown(view);
+  const lines = accountLines(view);
   const debt = view.hasDebt;
+  const tone = debtTone(view);
+  const bar = debtBarFraction(view);
 
   return (
-    <section className={`account-ring ${debt ? "is-debt" : "is-free"}`} aria-label="Zeitkonto">
+    <section
+      className={`konto account-ring ${debt ? "is-debt" : "is-free"} tone-${tone}`}
+      aria-label="Zeitkonto"
+    >
+      <header className="konto-head">
+        <span className="konto-title">Konto</span>
+        <span className="konto-state">{debt ? "Schulden offen" : "Zeit übrig"}</span>
+      </header>
+
       <Ring frac={ringFraction(view)} tone={debt ? "red" : "lime"}>
         <span className="ring-num">
           <CountUp value={debt ? view.debt : view.free} />
@@ -69,30 +81,33 @@ export function AccountCard({ view }: { view: AccountView | null }) {
         <span className="ring-sub">{debt ? accountSubtitle(view) : "für TikTok & Co."}</span>
       </Ring>
 
-      {debt && <p className="ring-foot">{accountProgressLabel(view)}</p>}
+      <p className={`konto-sentence${debt ? " is-debt" : ""}`}>{debtSentence(view)}</p>
 
-      <button className="account-toggle" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
-        {open ? "Zuklappen" : "So setzt sich das zusammen"}
-      </button>
+      <div
+        className={`konto-bar tone-${tone}`}
+        role="progressbar"
+        aria-label={debt ? "Schulden am Maximum" : "Tageslimit genutzt"}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(bar * 100)}
+      >
+        <span className="konto-bar-fill" style={{ width: `${Math.round(bar * 100)}%` }} />
+      </div>
+      <p className="konto-bar-label">
+        {debt
+          ? `${view.debt} von ${Math.max(view.maxDebt ?? 0, view.debt)} Min Schulden erlaubt`
+          : `${view.used} von ${view.allowed} Min genutzt`}
+      </p>
 
-      {open && (
-        <div className="account-breakdown">
-          {lines.map((line, index) => (
-            <Row key={line.label} line={line} index={index} />
-          ))}
-          <div className="account-row total">
-            <span>verfügbar</span>
-            <b>{view.free} Min</b>
-          </div>
-          <p className="tiny">
-            Erst wenn die Schulden weg sind, zählt neu verdiente Zeit wieder für TikTok &amp; Co. Nutzung bezahlt keine
-            Schulden.
-            {lines.some((line) => line.info)
-              ? " Graue Zeilen zählen nicht mit – sie zeigen nur, was dein Limit heute nicht mehr hergibt."
-              : ""}
-          </p>
-        </div>
-      )}
+      <div className="konto-rows">
+        {lines.map((line, index) => (
+          <Row key={line.label} line={line} index={index} />
+        ))}
+      </div>
+
+      <p className="tiny">
+        Graue Zeilen zählen nicht mit – sie zeigen, was morgen abgeht. Nutzung bezahlt keine Schulden.
+      </p>
     </section>
   );
 }

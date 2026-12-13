@@ -11,6 +11,26 @@ import { SPOKEN_MATCH, similarity } from "./learn";
 
 const VI = "vi-VN";
 
+/**
+ * How close a spoken word has to be: four of five letters, tone marks aside.
+ * The number lives in learn.ts next to the comparison itself, so the quiz and
+ * the microphone can never disagree.
+ */
+export const SPOKEN_THRESHOLD = SPOKEN_MATCH;
+
+/**
+ * 0…1, tone marks, case, đ and punctuation ignored. Delegates to the one
+ * implementation in learn.ts: a second copy would drift from the quiz.
+ */
+export function spokenSimilarity(expected: string, heard: string): number {
+  return similarity(expected, heard);
+}
+
+/** True when a recording counts as the word. */
+export function spokenClose(expected: string, heard: string): boolean {
+  return spokenSimilarity(expected, heard) >= SPOKEN_THRESHOLD;
+}
+
 export function isNativePlatform(): boolean {
   return Capacitor.isNativePlatform();
 }
@@ -184,8 +204,8 @@ async function listenNative(target: string, seconds: number): Promise<HeardResul
     const heard = `${(started as { matches?: string[] } | null)?.matches?.[0] ?? ""}`.trim();
     if (!heard) return null;
     await SpeechRecognition.stop().catch(() => undefined);
-    const score = similarity(target, heard);
-    return { heard, score, close: score >= SPOKEN_MATCH };
+    const score = spokenSimilarity(target, heard);
+    return { heard, score, close: spokenClose(target, heard) };
   } catch {
     return null;
   }
@@ -216,8 +236,8 @@ async function listenWeb(target: string, seconds: number): Promise<HeardResult |
         finish(null);
         return;
       }
-      const score = similarity(target, words);
-      finish({ heard: words, score, close: score >= SPOKEN_MATCH });
+      const score = spokenSimilarity(target, words);
+      finish({ heard: words, score, close: spokenClose(target, words) });
     };
     recognition.onerror = () => finish(null);
     recognition.onend = () => finish(null);
@@ -232,7 +252,7 @@ async function listenWeb(target: string, seconds: number): Promise<HeardResult |
 /**
  * Listens once and compares with the target, tone marks ignored. Returns null
  * when the device has no recognition, no permission, or heard nothing — the
- * caller then skips the task without a message.
+ * caller shows the fallback then, never a blocked card.
  */
 export async function listenOnce(target: string, seconds = 7): Promise<HeardResult | null> {
   if (isNativePlatform()) return listenNative(target, seconds);

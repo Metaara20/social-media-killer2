@@ -11,6 +11,7 @@ import type {
   LearnDay,
   LearnItemProgress,
   LearnState,
+  MailFilter,
   OpenPauseType,
   PartySession,
   PushupDepth,
@@ -64,6 +65,11 @@ export const DEFAULT_SETTINGS: Settings = {
   mathMaxMinutes: 15,
   borrowWaitSeconds: 10,
   afterBreath: "auto",
+  sessionMinutes: 10,
+  whyEnabled: true,
+  mathRepeatWrong: false,
+  mailCount: 5,
+  mailFilter: "inbox",
   groups: [
     {
       id: "social",
@@ -316,6 +322,14 @@ export function parseState(raw: string | null): AppState {
           settings.afterBreath === "direct" || settings.afterBreath === "task"
             ? settings.afterBreath
             : "auto",
+        sessionMinutes: clampNum(settings.sessionMinutes, base.settings.sessionMinutes, 1, 120),
+        whyEnabled: settings.whyEnabled !== false,
+        mathRepeatWrong: settings.mathRepeatWrong === true,
+        mailCount: clampNum(settings.mailCount, base.settings.mailCount, 3, 10),
+        mailFilter:
+          settings.mailFilter === "promotions" || settings.mailFilter === "old30"
+            ? settings.mailFilter
+            : "inbox",
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -530,6 +544,11 @@ export interface SettingsPatch {
   mathMaxMinutes?: number;
   borrowWaitSeconds?: number;
   afterBreath?: AfterBreath;
+  sessionMinutes?: number;
+  whyEnabled?: boolean;
+  mathRepeatWrong?: boolean;
+  mailCount?: number;
+  mailFilter?: MailFilter;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }

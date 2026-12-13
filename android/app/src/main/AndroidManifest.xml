@@ -73,12 +73,17 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- Credential Manager and the Google account for Gmail. -->
+        <package android:name="com.google.android.gms" />
     </queries>
 
     <!-- Reads how long the blocked apps were open today (granted in Settings). -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
+
+    <!-- Google sign-in: the account name and its Gmail token. -->
+    <uses-permission android:name="android.permission.GET_ACCOUNTS" />
 
     <!-- Draws the lock and breathing screens over other apps. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />

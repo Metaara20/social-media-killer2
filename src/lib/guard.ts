@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { KNOWN_APPS, type GuardApp } from "./apps";
-import type { Settings } from "./types";
+import type { MailFilter, Settings } from "./types";
 
 export interface GuardStatus {
   native: boolean;
@@ -65,6 +65,24 @@ export interface GuardDebug {
   window: string;
   /** Answers from the lock-screen vocabulary that wait for the app. */
   learnQueued: number;
+  /** The current step of the one gate flow. */
+  gateStep: string;
+  /** "Ablauf: Tor → Atmen → Warum → App · jetzt: …" */
+  flow: string;
+  /** Minutes in one visit before the gate comes again. */
+  sessionMinutes: number;
+  /** Is the why question asked after a finished way? */
+  whyEnabled: boolean;
+  /** Is Google connected, so the mail way may appear? */
+  gmailConnected: boolean;
+  /** Is a Google client ID part of this build? */
+  gmailConfigured: boolean;
+  /** The connected address, empty when none. */
+  gmailEmail: string;
+  /** Mails one way asks for. */
+  mailCount: number;
+  /** Which mails the card offers. */
+  mailFilter: MailFilter;
 }
 
 /** One app on one day, straight from the guard's statistics. */
@@ -111,8 +129,17 @@ export interface GuardDayStat {
   party: number;
 }
 
+interface GmailReply {
+  configured?: boolean;
+  connected?: boolean;
+  email?: string;
+}
+
 interface GuardApi {
   status(): Promise<GuardStatus>;
+  gmailStatus(): Promise<GmailReply>;
+  gmailSignIn(options: { clientId: string }): Promise<GmailReply>;
+  gmailSignOut(): Promise<GmailReply>;
   openUsageSettings(): Promise<void>;
   openOverlaySettings(): Promise<void>;
   configure(options: {
@@ -153,6 +180,12 @@ interface GuardApi {
     mathMaxMinutes: number;
     borrowWaitSeconds: number;
     afterBreath: string;
+    sessionMinutes: number;
+    whyEnabled: boolean;
+    mathRepeatWrong: boolean;
+    gmailClientId: string;
+    mailCount: number;
+    mailFilter: string;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -181,6 +214,78 @@ const Guard = registerPlugin<GuardApi>("Guard");
 
 export function isNativeApp(): boolean {
   return Capacitor.isNativePlatform();
+}
+
+/* ------------------------------------------------------------- gmail */
+
+export interface GmailStatus {
+  /** A client ID is part of this build. */
+  configured: boolean;
+  /** A Google account is connected on this phone. */
+  connected: boolean;
+  /** The connected address; empty when none. */
+  email: string;
+}
+
+/** The client ID from the build. Empty means the mail way is off. */
+export function gmailClientId(): string {
+  const value = (import.meta.env as Record<string, string | undefined>).VITE_GMAIL_CLIENT_ID;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** True only when the build carries a Google client ID. */
+export function gmailConfigured(): boolean {
+  return gmailClientId().length > 0;
+}
+
+const emptyGmail = (): GmailStatus => ({ configured: gmailConfigured(), connected: false, email: "" });
+
+const readGmail = (reply: GmailReply | null | undefined): GmailStatus => ({
+  configured: reply?.configured === true,
+  connected: reply?.connected === true,
+  email: `${reply?.email ?? ""}`.trim(),
+});
+
+export async function gmailStatus(): Promise<GmailStatus> {
+  if (!isNativeApp()) return emptyGmail();
+  try {
+    return readGmail(await Guard.gmailStatus());
+  } catch {
+    return emptyGmail();
+  }
+}
+
+/**
+ * Google's account picker (Credential Manager), then the Gmail scope. Null
+ * when no client ID exists or the app runs in a browser.
+ */
+export async function gmailSignIn(): Promise<GmailStatus | null> {
+  const clientId = gmailClientId();
+  if (!isNativeApp() || clientId.length === 0) return null;
+  try {
+    return readGmail(await Guard.gmailSignIn({ clientId }));
+  } catch (error) {
+    throw error instanceof Error ? error : new Error("Google-Anmeldung abgebrochen.");
+  }
+}
+
+/** Drops the token from this phone and tells Google. */
+export async function gmailSignOut(): Promise<GmailStatus> {
+  if (!isNativeApp()) return emptyGmail();
+  try {
+    return readGmail(await Guard.gmailSignOut());
+  } catch {
+    return emptyGmail();
+  }
+}
+
+/** A short, calm line for the settings card. */
+export function gmailError(error: unknown): string {
+  const text = error instanceof Error ? error.message : `${error ?? ""}`;
+  if (/abgebrochen|cancel/i.test(text)) return "Die Anmeldung wurde abgebrochen.";
+  if (/client|eingerichtet/i.test(text)) return "Es fehlt die Google-Client-ID im Build.";
+  if (/zustimmung|consent/i.test(text)) return "Der Gmail-Zugriff wurde nicht erlaubt.";
+  return "Die Google-Anmeldung hat nicht geklappt. Versuche es noch einmal.";
 }
 
 const unavailable = (): GuardStatus => ({ native: false, usageAccess: false, overlay: false, running: false });
@@ -283,6 +388,12 @@ export async function configureGuard(
     mathMaxMinutes: settings.mathMaxMinutes,
     borrowWaitSeconds: settings.borrowWaitSeconds,
     afterBreath: settings.afterBreath,
+    sessionMinutes: Math.max(1, Math.min(120, Math.round(settings.sessionMinutes))),
+    whyEnabled: settings.whyEnabled,
+    mathRepeatWrong: settings.mathRepeatWrong,
+    gmailClientId: gmailClientId(),
+    mailCount: Math.max(3, Math.min(10, Math.round(settings.mailCount))),
+    mailFilter: settings.mailFilter,
   }).catch(() => undefined);
 }
 
@@ -470,6 +581,16 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       breathNextSeconds: num(raw.breathNextSeconds),
       window: `${raw.window ?? ""}`,
       learnQueued: num(raw.learnQueued),
+      gateStep: `${raw.gateStep ?? ""}`,
+      flow: `${raw.flow ?? ""}`,
+      sessionMinutes: num(raw.sessionMinutes ?? 10),
+      whyEnabled: raw.whyEnabled !== false,
+      gmailConnected: Boolean(raw.gmailConnected),
+      gmailConfigured: Boolean(raw.gmailConfigured),
+      gmailEmail: `${raw.gmailEmail ?? ""}`,
+      mailCount: num(raw.mailCount ?? 5),
+      mailFilter:
+        raw.mailFilter === "promotions" || raw.mailFilter === "old30" ? raw.mailFilter : "inbox",
     };
   } catch {
     return null;

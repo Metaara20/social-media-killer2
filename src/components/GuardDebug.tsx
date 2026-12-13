@@ -4,18 +4,17 @@ import { todayOf, useApp } from "../lib/store";
 
 const OVERLAYS: Record<string, string> = {
   block: "Sperrbild ist zu sehen",
-  open: "Öffnungs-Pause ist zu sehen",
+  gate: "Tor ist zu sehen",
+  math: "Rechenaufgaben sind zu sehen",
   breath: "Atem-Pause ist zu sehen",
+  alternative: "Auswahl ist zu sehen",
   hint: "Kurzer Hinweis",
   "": "Nichts überdeckt",
 };
 
 const PAUSES: Record<string, string> = {
   off: "aus",
-  breath: "Atmen",
-  mirror: "Spiegel",
-  intent: "Absicht",
-  task: "Aufgabe",
+  breath: "Tor an",
 };
 
 /**
@@ -122,7 +121,7 @@ export function GuardDebugCard() {
             <b>{OVERLAYS[data.overlay] ?? data.overlay}</b>
           </div>
           <div className="debug-row">
-            <span>Öffnungs-Pause</span>
+            <span>Tor</span>
             <b>{PAUSES[data.pause] ?? (data.pause || "—")}</b>
           </div>
           <div className="debug-row">
@@ -144,6 +143,22 @@ export function GuardDebugCard() {
           <div className="debug-row">
             <span>Vokabel-Antworten warten</span>
             <b>{data.learnQueued}</b>
+          </div>
+          <div className="debug-row">
+            <span>Ablauf</span>
+            <b>{data.flow || "—"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Tor erneut nach</span>
+            <b>{data.sessionMinutes} Min</b>
+          </div>
+          <div className="debug-row">
+            <span>Google</span>
+            <b>{data.gmailConnected ? data.gmailEmail || "verbunden" : "nicht verbunden"}</b>
+          </div>
+          <div className="debug-row">
+            <span>Mail-Option</span>
+            <b>{data.mailCount} Mails · {data.mailFilter}</b>
           </div>
         </div>
 

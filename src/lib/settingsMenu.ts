@@ -29,8 +29,9 @@ export function groupsSummary(groups: AppGroup[]): string {
 }
 
 export function pauseSummary(settings: Settings): string {
+  const gate = settings.openPause === "off" ? "Tor aus" : `Tor nach ${settings.sessionMinutes} Min`;
   const breath = settings.breakEvery === 0 ? "Atem aus" : `Atem alle ${settings.breakEvery} Min`;
-  return `${PAUSE_LABELS[settings.openPause]} · ${settings.pauseBaseSeconds}–${settings.pauseMaxSeconds} Sek · ${breath}`;
+  return `${gate} · ${settings.pauseBaseSeconds}–${settings.pauseMaxSeconds} Sek · ${breath}`;
 }
 
 export function trainingSummary(settings: Settings): string {
@@ -51,6 +52,17 @@ export function partySummary(settings: Settings): string {
 export function goalsSummary(settings: Settings): string {
   const goal = settings.goalEnabled ? "Serie an" : "Serie aus";
   return `Schnitt ${settings.baselineMinutes} Min/Tag · ${goal}`;
+}
+
+export function gateSummary(settings: Settings): string {
+  if (settings.openPause === "off") return "Tor aus · Warum aus";
+  const why = settings.whyEnabled ? "Warum an" : "Warum aus";
+  return `Tor nach ${settings.sessionMinutes} Min · ${why}`;
+}
+
+export function mathSummary(settings: Settings): string {
+  const minutes = Math.max(1, Math.round(settings.mathSeconds / 60));
+  return `${minutes} Min · ${settings.mathKinds.length} Arten · bis ${settings.mathMaxMinutes} Min/Tag`;
 }
 
 export function learnSummary(settings: Settings): string {

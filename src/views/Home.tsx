@@ -78,6 +78,7 @@ export function HomeView({
         allowed: debug.totalAllowed,
         left: debug.totalLeft,
         rate,
+        maxDebt: settings.maxDebt,
       })
     : (() => {
         const debt = debtOf(state);
@@ -93,10 +94,12 @@ export function HomeView({
           allowed: left + day.used,
           left,
           rate,
+          maxDebt: settings.maxDebt,
         });
       })();
 
   const blocked = measured ? (debug?.borrowed ?? 0) + 15 > settings.maxDebt : day.borrowed + 15 > settings.maxDebt;
+
 
   // The streak comes from the guard on the phone. In the browser it is built
   // from the days that really have a record, so a fresh install starts at 0.
@@ -115,6 +118,7 @@ export function HomeView({
         day: key,
         used: record?.used ?? 0,
         allowed: (record?.budget ?? settings.budget) + (record?.earned ?? 0),
+        borrowed: record?.borrowed ?? 0,
       });
       cursor.setDate(cursor.getDate() + 1);
     }
@@ -136,6 +140,15 @@ export function HomeView({
   useEffect(() => {
     if (streak.best > state.streak.best) noteStreak(streak.best);
   }, [streak.best, state.streak.best]);
+
+  // The one line under the series: what still counts today, in the same
+  // numbers the account shows. No second calculation.
+  const limitLeft = Math.max(0, view.allowed - view.borrowed - view.used);
+  const streakLine = streak.today
+    ? "Heute geschafft"
+    : limitLeft > 0
+      ? `Heute zählt: noch ${limitLeft} Min im Limit`
+      : "Heute zählt nicht mehr";
 
   const borrow = async () => {
     if (blocked) return;
@@ -167,6 +180,7 @@ export function HomeView({
           <div className="streak-text">
             <b>{streakLabel(streak.count)}</b>
             <small>{streak.count > 0 ? `Beste Serie: ${streak.best}` : streakNote(streak)}</small>
+            <small className="streak-count">{streakLine}</small>
           </div>
         </section>
       )}

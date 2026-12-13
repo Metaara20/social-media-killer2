@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The same palette as src/styles.css, so the splash, the window and
+         the web layer look like one app. -->
+    <color name="app_background">#07070A</color>
+    <color name="app_surface">#17171B</color>
+    <color name="app_accent">#C8FA4B</color>
+</resources>

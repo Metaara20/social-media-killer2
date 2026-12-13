@@ -1,14 +1,53 @@
 :root {
-  --bg: #0a0a0b;
+  /* One dark surface and one lime accent. Every colour comes from here. */
+  --bg: #07070a;
+  --bg-0: #07070a;
   --bg-1: #131316;
   --bg-2: #1b1b20;
+  --surface: #17171b;
   --line: #292930;
+  --line-strong: #3a3a44;
   --ink: #f6f6f1;
+  --ink-2: #dcdce4;
   --muted: #8b8b95;
   --lime: #c8fa4b;
+  --lime-soft: rgba(200, 250, 75, 0.12);
   --red: #ff5a45;
   --amber: #ffc247;
+
+  /* Type scale. */
+  --fs-11: 11px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-22: 22px;
+  --fs-28: 28px;
+  --fs-44: clamp(34px, 10vw, 44px);
+
+  /* Spacing: 4 / 8 / 12 / 16 / 24. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+
+  /* Radii. */
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r: 24px;
   --radius: 24px;
+  --r-pill: 999px;
+
+  /* One elevation, one lime glow. */
+  --shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  --shadow-lime: 0 10px 34px rgba(200, 250, 75, 0.18);
+
+  /* Motion. Everything stays under 300 ms except the breath and countdown. */
+  --motion-fast: 140ms;
+  --motion: 220ms;
+  --motion-slow: 260ms;
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+
   color-scheme: dark;
   font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -157,24 +196,36 @@ p {
 }
 
 .nav-btn {
+  position: relative;
   flex: 1;
   max-width: 130px;
+  min-height: 52px;
   padding: 10px 0 9px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--muted);
-  transition: color 0.15s ease;
+  transition: color var(--motion-fast) ease, transform var(--motion-fast) ease;
+}
+
+.nav-btn:active {
+  transform: scale(0.96);
 }
 
 .nav-btn svg {
   width: 22px;
   height: 22px;
+  transition: filter var(--motion-fast) ease;
+}
+
+.nav-label {
+  line-height: 1;
 }
 
 .nav-btn.active {
@@ -187,17 +238,19 @@ p {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  animation: fade 0.25s ease;
+  animation: viewIn var(--motion) var(--ease);
 }
 
 .card {
-  background: linear-gradient(180deg, #17171b 0%, #101013 100%);
+  background: linear-gradient(180deg, var(--surface) 0%, #101013 100%);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s3);
+  box-shadow: var(--shadow);
+  animation: cardIn var(--motion) var(--ease);
 }
 
 .card.quiet {
@@ -283,7 +336,7 @@ p {
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .btn.primary {
@@ -1292,11 +1345,88 @@ input[type="range"]::-moz-range-thumb {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  * {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+/* Views slide 8 px and fade in; cards add a small zoom. Both stay fast. */
+@keyframes viewIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
   }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes cardIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Rings and bars glide to a new value instead of jumping. */
+.dial-fill {
+  transition: stroke-dashoffset var(--motion-slow) var(--ease), stroke 200ms ease;
+}
+
+.bar-fill,
+.camera-angle-fill,
+.train-meter-fill {
+  transition: width var(--motion-slow) var(--ease), background 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .view,
+  .card,
+  .nav-btn,
+  .btn {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/* ------------------------------------------------------- empty states */
+
+/* A calm placeholder instead of a blank screen. One short line and a hint. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s5) var(--s4);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  text-align: center;
+  color: var(--muted);
+}
+
+.empty-state svg {
+  width: 26px;
+  height: 26px;
+  color: var(--line-strong);
+}
+
+.empty-state b {
+  font-size: var(--fs-15);
+  color: var(--ink-2);
+}
+
+.empty-state small {
+  font-size: var(--fs-13);
+  line-height: 1.5;
 }
 
 /* --------------------------------------------- native limits and debug */
@@ -2402,7 +2532,7 @@ summary:focus-visible {
 }
 
 .dial-fill {
-  transition: stroke-dashoffset 0.9s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease;
+  transition: stroke-dashoffset var(--motion-slow) var(--ease), stroke 200ms ease;
 }
 
 .tone-lime {
@@ -3892,4 +4022,106 @@ html[data-app-hidden="true"] *::after {
   font-size: 12px;
   line-height: 1.5;
   color: #d3d3da;
+}
+
+.quiz-target {
+  margin: 2px 0 6px;
+  font-size: clamp(22px, 6vw, 28px);
+  font-weight: 800;
+  color: var(--lime);
+  letter-spacing: -0.01em;
+}
+
+/* ------------------------------------------------------------- one account */
+/* The Konto card: one card, one number, one sentence, the same rows. */
+.konto {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s2, 8px);
+  padding: var(--s4, 16px);
+  border: 1px solid var(--line, #26262e);
+  border-radius: var(--r, 22px);
+  background: var(--surface, #111115);
+  box-shadow: var(--shadow, 0 10px 30px rgba(0, 0, 0, 0.35));
+}
+.konto-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.konto-title {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2, #9a9aa4);
+}
+.konto-state {
+  font-size: 12px;
+  color: var(--ink-2, #9a9aa4);
+}
+.konto .dial {
+  margin: var(--s2, 8px) auto 0;
+}
+.konto-sentence {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink, #ededf2);
+}
+.konto-sentence.is-debt {
+  color: var(--amber, #ffb454);
+}
+.konto-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.konto-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lime, #c8fa4b);
+  transition: width var(--motion, 240ms) var(--ease, ease);
+}
+.konto-bar.tone-warn .konto-bar-fill {
+  background: var(--amber, #ffb454);
+}
+.konto-bar.tone-full .konto-bar-fill {
+  background: var(--red, #ff5a5a);
+}
+.konto-bar-label {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-2, #9a9aa4);
+}
+.konto-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--s2, 8px);
+}
+.konto-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 13px;
+}
+.konto-row:last-child {
+  border-bottom: 0;
+}
+.konto-row.info {
+  color: var(--ink-2, #9a9aa4);
+  font-size: 12px;
+}
+.konto-row b.neg {
+  color: var(--red, #ff5a5a);
+}
+.streak-count {
+  display: block;
+  margin-top: 2px;
+  color: var(--lime, #c8fa4b);
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { accountSummary } from "../src/lib/guardBudget";
 import {
   accountBreakdown,
+  accountLines,
   accountProgressLabel,
   accountTitle,
   accountView,
@@ -14,6 +15,10 @@ import {
   ringFraction,
   splitLines,
   splitTraining,
+  creditNote,
+  debtBarFraction,
+  debtSentence,
+  debtTone,
   type AccountNumbers,
 } from "../src/lib/accountView";
 
@@ -240,5 +245,77 @@ describe("the home ring", () => {
 
   test("the ring never goes past a full circle", () => {
     expect(ringFraction(accountView(base({ allowed: 30, left: 90 })))).toBe(1);
+  });
+});
+
+describe("the one Konto card", () => {
+  const labels = [
+    "Heute erlaubt",
+    "Heute benutzt",
+    "Heute geborgt",
+    "Schulden aus gestern",
+    "Schulden gesamt",
+    "Abzug um Mitternacht",
+    "Rest",
+  ];
+
+  test("always the same rows, always in the same order", () => {
+    const free = accountView(base({ limit: 55, earned: 20, used: 10, allowed: 75, left: 65 }));
+    expect(accountLines(free).map((entry) => entry.label)).toEqual(labels);
+    const owed = accountView(base({ limit: 55, debtStart: 90, debt: 40, borrowed: 15 }));
+    expect(accountLines(owed).map((entry) => entry.label)).toEqual(labels);
+  });
+
+  test("the four counting rows add up to the rest", () => {
+    const cases = [
+      base({ limit: 55, earned: 20, used: 10, allowed: 75, left: 65 }),
+      base({ limit: 55, earned: 50, debtStart: 90, debt: 40, used: 30, allowed: 15, left: 0 }),
+      base({ limit: 55, carry: 10, used: 40, allowed: 65, left: 25 }),
+      base({ limit: 25, borrowed: 15, used: 30, allowed: 40, left: 10 }),
+      base({ limit: 30, debtStart: 20, debt: 0, used: 12, allowed: 10, left: 0 }),
+    ];
+    for (const numbers of cases) {
+      const view = accountView(numbers);
+      const rows = accountLines(view);
+      expect(breakdownTotal(rows)).toBe(view.free);
+      expect(rows.find((entry) => entry.label === "Rest")?.value).toBe(view.free);
+    }
+  });
+
+  test("shared credit lands in Heute erlaubt instead of a drifting sum", () => {
+    // The guard grants 10 extra minutes the named parts do not hold.
+    const view = accountView(base({ limit: 55, used: 10, allowed: 65, left: 55 }));
+    const rows = accountLines(view);
+    expect(rows.find((entry) => entry.label === "Heute erlaubt")?.value).toBe(65);
+    expect(breakdownTotal(rows)).toBe(55);
+  });
+
+  test("the debt sentence names yesterday and today", () => {
+    const view = accountView(base({ debtStart: 10, borrowed: 15, debt: 25 }));
+    expect(debtSentence(view)).toBe(
+      "Du schuldest 25 Min: 10 von gestern, 15 von heute. " +
+        "Sie kommen morgen vom Limit weg. Mit Training oder Vokabeln zahlst du sie jetzt ab.",
+    );
+    expect(debtSentence(accountView(base({ borrowed: 15, debt: 15 })))).toContain("15 von heute");
+    expect(debtSentence(accountView(base()))).toBe("Keine Schulden.");
+  });
+
+  test("a credit says how much of it pays debt", () => {
+    expect(creditNote(4, 10, 6)).toBe("4 Min gutgeschrieben, davon 4 für Schulden.");
+    expect(creditNote(4, 2, 0)).toBe("4 Min gutgeschrieben, davon 2 für Schulden.");
+    expect(creditNote(1, 1, 0)).toBe("1 Min gutgeschrieben, davon 1 für Schulden.");
+    expect(creditNote(4, 0, 0)).toBe("4 Min gutgeschrieben, nichts für Schulden.");
+    expect(creditNote(0, 5, 5)).toBe("Keine Minuten gutgeschrieben.");
+  });
+
+  test("the bar warns from 80 % of the maximum", () => {
+    const debt = (amount: number, maxDebt: number) =>
+      accountView(base({ debtStart: 90, debt: amount, maxDebt }));
+    expect(debtTone(debt(10, 90))).toBe("ok");
+    expect(debtBarFraction(debt(45, 90))).toBeCloseTo(0.5);
+    expect(debtTone(debt(72, 90))).toBe("warn");
+    expect(debtTone(debt(90, 90))).toBe("full");
+    // Without a cap the used day is the measure.
+    expect(debtTone(accountView(base({ used: 80, allowed: 100, left: 20 })))).toBe("warn");
   });
 });
