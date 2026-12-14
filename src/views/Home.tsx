@@ -3,7 +3,7 @@ import { AccountCard } from "../components/AccountCard";
 import { PartyCard } from "../components/Party";
 import { accountView } from "../lib/accountView";
 import { balanceOf, dayKey, debtOf, noteStreak, recordBorrowed, todayOf, useApp } from "../lib/store";
-import { computeStreak, streakLabel, streakNote, type StreakDay, type StreakResult } from "../lib/streak";
+import { computeStreak, streakDaysFromLedger, streakLabel, streakNote, type StreakResult } from "../lib/streak";
 import { dateShort } from "../lib/format";
 import { tapFeedback } from "../lib/haptics";
 import { VI_ITEMS } from "../data/vi";
@@ -105,25 +105,20 @@ export function HomeView({
   // from the days that really have a record, so a fresh install starts at 0.
   const webStreak = useMemo(() => {
     if (native) return null;
-    const keys = Object.keys(state.days).sort();
-    if (keys.length === 0) return computeStreak([], state.streak.best);
-    const [year, month, date] = keys[0].split("-").map(Number);
-    const cursor = new Date(year, (month ?? 1) - 1, date ?? 1);
-    const today = new Date();
-    const rows: StreakDay[] = [];
-    while (cursor <= today && rows.length < 120) {
-      const key = dayKey(cursor);
-      const record = state.days[key];
-      rows.push({
-        day: key,
-        used: record?.used ?? 0,
-        allowed: (record?.budget ?? settings.budget) + (record?.earned ?? 0),
-        borrowed: record?.borrowed ?? 0,
-      });
-      cursor.setDate(cursor.getDate() + 1);
-    }
-    return computeStreak(rows, state.streak.best);
-  }, [native, state.days, state.streak.best, settings.budget]);
+    // Same numbers as the guard: limit, earned and the carry from the day
+    // before, where a negative carry is debt.
+    const ledger = Object.values(state.days).map((record) => ({
+      day: record.date,
+      budget: record.budget,
+      earned: record.earned,
+      used: record.used,
+      borrowed: record.borrowed,
+    }));
+    return computeStreak(
+      streakDaysFromLedger(ledger, settings.budget, settings.maxDebt, dayKey()),
+      state.streak.best,
+    );
+  }, [native, state.days, state.streak.best, settings.budget, settings.maxDebt]);
 
   // The guard stores the series up to yesterday and finalises it at
   // midnight; today counts on top while it is still under the limit.

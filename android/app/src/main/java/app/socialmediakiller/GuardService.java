@@ -915,8 +915,8 @@ public class GuardService extends Service {
         int carry = Math.min(totalLimits(store), Math.max(0, store.getInt("dayLeft", 0)));
         // The series is finalised with yesterday's own status: under the limit
         // means one more day, over it means a fresh start.
-        int streak = store.getBoolean("streakUnder", false) ? store.getInt("streakCount", 0) + 1 : 0;
-        int best = Math.max(store.getInt("streakBest", 0), streak);
+        StreakRule.Result series = StreakRule.nextDay(store.getBoolean("streakUnder", false),
+                store.getInt("streakCount", 0), store.getInt("streakBest", 0));
 
         // A party can cross midnight. Only the part before midnight belongs to
         // yesterday's statistics; today starts a fresh party segment at 00:00
@@ -956,8 +956,8 @@ public class GuardService extends Service {
                 .putLong("partyEnd", partyContinues ? partyEnd : 0)
                 .putInt("partyStartUsed", 0)
                 .putBoolean("partyWarned", partyWarned)
-                .putInt("streakCount", streak)
-                .putInt("streakBest", best)
+                .putInt("streakCount", series.count)
+                .putInt("streakBest", series.best)
                 .putBoolean("streakUnder", true)
                 .apply();
         overlayDirty = true;
@@ -1553,18 +1553,17 @@ public class GuardService extends Service {
         updateNotification(leftSum);
         recordAllowed(rows);
         // Under the limit is the goal; the value is what the next midnight
-        // turns into one more day of the series.
-        // A day counts when its own minutes are enough: used time at or below
-        // limit + carry + earned. Borrowed minutes never make a day, and
-        // exactly at the limit is still a good day.
+        // turns into one more day of the series. The rule itself is in
+        // StreakRule, so the JVM test checks it: at or under the own limit
+        // counts, borrowed minutes never do.
         int usedSum = 0;
         int allowedSum = 0;
         for (BudgetRow row : rows) {
             usedSum += Math.max(0, row.used);
             allowedSum += Math.max(0, row.allowed);
         }
-        int ownAllowance = Math.max(0, allowedSum - Math.max(0, prefs.getInt("borrowTotal", 0)));
-        boolean under = usedSum <= ownAllowance;
+        boolean under = StreakRule.underLimit(usedSum, allowedSum,
+                prefs.getInt("borrowTotal", 0));
         if (under != prefs.getBoolean("streakUnder", false)) {
             prefs.edit().putBoolean("streakUnder", under).apply();
         }

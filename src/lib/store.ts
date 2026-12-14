@@ -84,7 +84,16 @@ export const DEFAULT_SETTINGS: Settings = {
 const emptyReps = (): Record<ActivityId, number> => ({ pushup: 0, squat: 0, pullup: 0 });
 
 export function emptyDay(date: string, budget: number): DayRecord {
-  return { date, budget, earned: 0, used: 0, borrowed: 0, reps: emptyReps(), sessions: 0, party: 0 };
+  return {
+    date,
+    budget,
+    earned: 0,
+    used: 0,
+    borrowed: 0,
+    reps: emptyReps(),
+    sessions: 0,
+    party: 0,
+  };
 }
 
 export function dayKey(d: Date = new Date()): string {
