@@ -3453,8 +3453,8 @@ public class GuardService extends Service {
     /** The state of one mail run while the cards are shown. */
     private static final class MailRun {
         final List<GmailClient.Mail> mails;
-        /** Mails handled in this run, in order; undo drops the last one. */
-        final List<String> ids = new ArrayList<>();
+        /** Mails handled in this run with their action; undo drops the last one. */
+        final List<MailCredit.Handled> handled = new ArrayList<>();
         int index = 0;
         int done = 0;
         String lastId = "";
@@ -3595,7 +3595,8 @@ public class GuardService extends Service {
         keepParams.topMargin = dp(8);
         content.addView(keep, keepParams);
 
-        content.addView(mailLine(run.done + " von " + run.mails.size() + " bearbeitet", 12,
+        content.addView(mailLine(run.done + " von " + run.mails.size()
+                        + " gelöscht oder archiviert", 12,
                 Color.parseColor("#8A8A94"), false));
 
         if (!run.lastId.isEmpty()) {
@@ -3612,7 +3613,7 @@ public class GuardService extends Service {
                 Color.parseColor("#B9B9C2"), false);
         stop.setPadding(0, dp(14), 0, dp(2));
         stop.setOnClickListener(v -> {
-            if (credit) finishMailCredit(group, run.ids);
+            if (credit) finishMailCredit(group, run.handled);
             else showGateOverlay(group, accountLeft(), foreground);
         });
         content.addView(stop, new LinearLayout.LayoutParams(
@@ -3653,9 +3654,9 @@ public class GuardService extends Service {
                     showMailError(group, foreground, credit, message);
                     return;
                 }
-                run.done += 1;
-                run.ids.add(mail.id);
-                run.lastId = "keep".equals(action) ? "" : mail.id;
+                run.handled.add(new MailCredit.Handled(mail.id, action));
+                if (MailCredit.pays(action)) run.done += 1;
+                run.lastId = MailCredit.pays(action) ? mail.id : "";
                 run.lastKind = action;
                 run.index += progress;
                 showMailCard(group, foreground, credit, run);
@@ -3692,8 +3693,10 @@ public class GuardService extends Service {
                     showMailError(group, foreground, credit, message);
                     return;
                 }
-                run.done = Math.max(0, run.done - 1);
-                if (!run.ids.isEmpty()) run.ids.remove(run.ids.size() - 1);
+                if (!run.handled.isEmpty()) {
+                    MailCredit.Handled last = run.handled.remove(run.handled.size() - 1);
+                    if (MailCredit.pays(last.action)) run.done = Math.max(0, run.done - 1);
+                }
                 run.index = Math.max(0, run.index - 1);
                 run.lastId = "";
                 run.lastKind = "";
@@ -3706,7 +3709,12 @@ public class GuardService extends Service {
     private void finishMailRun(final Group group, final String foreground,
                                final boolean credit, final MailRun run) {
         if (credit) {
-            finishMailCredit(group, run.ids);
+            finishMailCredit(group, run.handled);
+            return;
+        }
+        // "Behalten" is not a finished mail, so the way needs real actions.
+        if (run.done < Math.min(mailCount(), run.mails.size())) {
+            showMailNotEnough(group, foreground);
             return;
         }
         gatePassed(group, "Mails", foreground);
@@ -3714,12 +3722,18 @@ public class GuardService extends Service {
 
     /**
      * Pays the finished mails. The rule itself is in {@link MailCredit}, so the
-     * JVM test checks it: 20 s per mail, whole minutes, ten minutes a day, and
-     * no mail pays twice.
+     * JVM test checks it: 20 s per mail, whole minutes, ten minutes a day, no
+     * mail pays twice, and only trash and archive count. "Behalten" pays
+     * nothing and is not saved.
      */
-    private void finishMailCredit(final Group group, List<String> finished) {
+    private void finishMailCredit(final Group group, List<MailCredit.Handled> finished) {
         removeOverlay();
-        int processed = finished == null ? 0 : finished.size();
+        int processed = 0;
+        if (finished != null) {
+            for (MailCredit.Handled mail : finished) {
+                if (mail != null && MailCredit.pays(mail.action)) processed++;
+            }
+        }
         MailCredit.Result plan = MailCredit.plan(finished, mailDoneIds(),
                 prefs.getInt("mailCredit", 0));
         saveMailDone(plan.doneIds);
@@ -3829,6 +3843,37 @@ public class GuardService extends Service {
             setGateStep("");
             if (!credit && group != null) exitToHome(group);
             else refresh(this);
+        });
+        content.addView(done, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group == null ? null : group.id);
+    }
+
+    /** All cards seen but no mail left the inbox: the way is not done yet. */
+    private void showMailNotEnough(final Group group, final String foreground) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Noch nichts erledigt", 26, Color.WHITE, true));
+        content.addView(text("\"Behalten\" zählt nicht. Lösche oder archiviere "
+                + mailCount() + " Mails, damit der Weg gilt.", 15,
+                Color.parseColor("#C9C9D2"), false));
+
+        addFullAltButton(content, "Weiter aufräumen", () -> showMailFlow(group, foreground, false));
+        addFullAltButton(content, "Andere Wege", () -> showGateOverlay(group, accountLeft(), foreground));
+        TextView done = text("Doch nicht", 13, Color.parseColor("#B9B9C2"), false);
+        done.setPadding(0, dp(14), 0, dp(2));
+        done.setOnClickListener(v -> {
+            removeOverlay();
+            setGateStep("");
+            exitToHome(group);
         });
         content.addView(done, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));

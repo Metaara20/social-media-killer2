@@ -6,9 +6,22 @@ import java.util.List;
 /**
  * The rule for the time that tidying mails pays back: 20 seconds per mail,
  * paid as whole minutes, never more than ten minutes a day, and no mail pays
- * twice. Plain Java, no Android code, so a JVM test can check it.
+ * twice.
+ *
+ * Only a mail that leaves the inbox counts as done: trash or archive.
+ * "Keep" changes nothing, so it pays nothing and is not remembered either,
+ * which means a kept mail can still pay later.
+ *
+ * Plain Java, no Android code, so a JVM test can check it.
  */
 public final class MailCredit {
+
+    /** The mail goes to the trash. Never final. */
+    public static final String TRASH = "trash";
+    /** The mail leaves the inbox but stays in the account. */
+    public static final String ARCHIVE = "archive";
+    /** The mail stays where it is, so nothing is done. */
+    public static final String KEEP = "keep";
 
     /** One finished mail pays this many seconds. */
     public static final int SECONDS_PER_MAIL = 20;
@@ -18,6 +31,22 @@ public final class MailCredit {
     public static final int MAX_REMEMBERED = 100;
 
     private MailCredit() {
+    }
+
+    /** One mail the user handled, and what they did with it. */
+    public static final class Handled {
+        public final String id;
+        public final String action;
+
+        public Handled(String id, String action) {
+            this.id = id == null ? "" : id;
+            this.action = action == null ? "" : action;
+        }
+    }
+
+    /** Only trash and archive finish a mail. Keep does not. */
+    public static boolean pays(String action) {
+        return TRASH.equals(action) || ARCHIVE.equals(action);
     }
 
     /** What the finished mails pay, and which ids to keep for today. */
@@ -37,20 +66,21 @@ public final class MailCredit {
     }
 
     /**
-     * @param finished       ids of the mails handled in this run, in order
+     * @param finished       mails handled in this run, with their action, in order
      * @param doneToday      ids that already paid today
      * @param alreadyMinutes minutes already paid for mails today
      */
-    public static Result plan(List<String> finished, List<String> doneToday, int alreadyMinutes) {
+    public static Result plan(List<Handled> finished, List<String> doneToday, int alreadyMinutes) {
         List<String> ids = new ArrayList<>();
         if (doneToday != null) {
             for (String id : doneToday) addOnce(ids, id);
         }
         int counted = 0;
         if (finished != null) {
-            for (String id : finished) {
-                if (id == null || id.isEmpty() || ids.contains(id)) continue;
-                ids.add(id);
+            for (Handled mail : finished) {
+                if (mail == null || !pays(mail.action)) continue;
+                if (mail.id.isEmpty() || ids.contains(mail.id)) continue;
+                ids.add(mail.id);
                 counted++;
             }
         }
