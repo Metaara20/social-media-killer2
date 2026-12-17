@@ -2,6 +2,7 @@ package app.socialmediakiller;
 
 import android.app.Activity;
 import android.app.AppOpsManager;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -9,6 +10,8 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
 import android.os.Process;
 import android.provider.Settings;
 
@@ -70,6 +73,27 @@ public class GuardPlugin extends Plugin {
         result.put("usageAccess", hasUsageAccess());
         result.put("overlay", Settings.canDrawOverlays(getContext()));
         result.put("running", GuardService.isRunning());
+        boolean batteryExempt = false;
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                PowerManager power = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                batteryExempt = power != null && power.isIgnoringBatteryOptimizations(getContext().getPackageName());
+            }
+        } catch (Exception ignored) {
+            batteryExempt = false;
+        }
+        boolean notifications = true;
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                NotificationManager notes =
+                        (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                notifications = notes != null && notes.areNotificationsEnabled();
+            }
+        } catch (Exception ignored) {
+            notifications = true;
+        }
+        result.put("batteryExempt", batteryExempt);
+        result.put("notifications", notifications);
         call.resolve(result);
     }
 
@@ -96,6 +120,31 @@ public class GuardPlugin extends Plugin {
             call.resolve();
         } catch (Exception error) {
             call.reject("Could not open the overlay settings", error);
+        }
+    }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Could not open the battery settings", error);
+        }
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Could not open the notification settings", error);
         }
     }
 
@@ -187,6 +236,11 @@ public class GuardPlugin extends Plugin {
         String gmailClientId = call.getString("gmailClientId", "");
         Integer mailCount = call.getInt("mailCount");
         String mailFilter = call.getString("mailFilter", "inbox");
+        Boolean wayBreath = call.getBoolean("wayBreath");
+        Boolean wayMath = call.getBoolean("wayMath");
+        Boolean wayVocab = call.getBoolean("wayVocab");
+        Boolean wayMail = call.getBoolean("wayMail");
+        Boolean jokerEnabled = call.getBoolean("jokerEnabled");
 
         GuardService.saveConfig(
                 getContext(),
@@ -232,7 +286,12 @@ public class GuardPlugin extends Plugin {
                 mathRepeatWrong != null && mathRepeatWrong,
                 gmailClientId == null ? "" : gmailClientId,
                 mailCount == null ? 5 : mailCount,
-                mailFilter);
+                mailFilter,
+                wayBreath == null || wayBreath,
+                wayMath == null || wayMath,
+                wayVocab == null || wayVocab,
+                wayMail == null || wayMail,
+                jokerEnabled == null || jokerEnabled);
         call.resolve();
     }
 

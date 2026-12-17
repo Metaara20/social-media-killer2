@@ -11,8 +11,41 @@ export type PushupDepth = "easy" | "normal" | "strict";
 /** Which mails the "aufräumen" card offers. */
 export type MailFilter = "inbox" | "promotions" | "old30";
 
+/** How a manual training preset is counted: repetitions or training minutes. */
+export type ManualUnit = "reps" | "minutes";
+
+/** An own exercise for the manual training counter. */
+export interface ManualPreset {
+  id: string;
+  name: string;
+  unit: ManualUnit;
+  /** Units (reps or training minutes) that pay one screen minute. */
+  rate: number;
+}
+
+/** One entered set. Name and rate are kept, so later preset edits never rewrite history. */
+export interface ManualEntry {
+  id: string;
+  presetId: string;
+  name: string;
+  unit: ManualUnit;
+  amount: number;
+  rate: number;
+  /** Screen minutes this entry added when it was booked. */
+  minutes: number;
+  at: number;
+}
+
 /** What covers the screen for a moment when a watched app opens. */
 export type OpenPauseType = "off" | "breath" | "mirror" | "intent" | "task";
+
+/** The four ways at the gate; at least one stays on. */
+export interface GateWays {
+  breath: boolean;
+  math: boolean;
+  vocab: boolean;
+  mail: boolean;
+}
 
 export interface ActivityDef {
   id: ActivityId;
@@ -118,6 +151,8 @@ export interface Settings {
   episodeMinutes: number;
   /** Show the streak / goal on the home screen. */
   goalEnabled: boolean;
+  /** One joker day per week keeps the series after a missed day. */
+  jokerEnabled: boolean;
   /** Vietnamese course: on by default. */
   learnEnabled: boolean;
   /** New items per day, 3–10. */
@@ -151,6 +186,16 @@ export interface Settings {
   mailCount: number;
   /** Which mails the card offers. */
   mailFilter: MailFilter;
+  /** Which ways the gate offers; at least one stays on. */
+  gateWays: GateWays;
+  /** Own exercises for the manual training counter. */
+  manualPresets: ManualPreset[];
+  /** Daily cap for manual training minutes. */
+  manualMaxMinutes: number;
+  /** Sunday evening summary notification. */
+  weeklySummary: boolean;
+  /** Hour of the Sunday summary (0–23), default 19:00. */
+  weeklySummaryHour: number;
 }
 
 /** One Vietnamese item in the Leitner system. */
@@ -194,6 +239,8 @@ export interface DayRecord {
   sessions: number;
   /** Minutes spent in the party mode (display only, never debt). */
   party: number;
+  /** Manual training sets of the day; their minutes are part of `earned`. */
+  manual?: ManualEntry[];
 }
 
 export interface Session {

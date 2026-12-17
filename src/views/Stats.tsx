@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { AccountCard } from "../components/AccountCard";
+import { StreakCalendar } from "../components/StreakCalendar";
 import { accountView, remainingDebt, type AccountView } from "../lib/accountView";
-import { balanceOf, daysAgo, debtOf, emptyDay, useApp } from "../lib/store";
+import { balanceOf, dayKey, daysAgo, debtOf, emptyDay, useApp } from "../lib/store";
+import { manualMinutes } from "../lib/manual";
 import { dateShort, timeShort, weekdayShort } from "../lib/format";
 import { ACTIVITIES } from "../lib/types";
 import { guardReasons, guardStats, isNativeApp, type GuardDayStat } from "../lib/guard";
@@ -462,6 +464,31 @@ function WebStats() {
   );
 }
 
+/** Today's earned minutes by source, as far as the app keeps them apart. */
+function CreditSplit() {
+  const state = useApp();
+  const today = state.days[dayKey()];
+  const manual = manualMinutes(today?.manual ?? [], state.settings.manualMaxMinutes);
+  const camera = Math.max(0, (today?.earned ?? 0) - manual);
+  if (camera + manual === 0) return null;
+  return (
+    <section className="card" aria-label="Verdient heute">
+      <span className="label">Verdient heute</span>
+      <div className="day-split">
+        <span>
+          Kamera <b>{camera}</b>
+        </span>
+        <span>
+          Manuell <b>{manual}</b>
+        </span>
+      </div>
+      <p className="tiny">
+        Lernen, Mathe und Mails kommen vom Wächter dazu und erscheinen dort als „verdient“.
+      </p>
+    </section>
+  );
+}
+
 export function StatsView({ onTrain }: { onTrain?: () => void }) {
   return (
     <div className="view stats-view">
@@ -469,6 +496,8 @@ export function StatsView({ onTrain }: { onTrain?: () => void }) {
         <h1 className="page-title">Statistik</h1>
         <p className="page-sub">Diese Woche, pro Tag und App: Öffnungen, Widerstand, Zeit.</p>
       </header>
+      <CreditSplit />
+      <StreakCalendar />
       {isNativeApp() ? <GuardStats onTrain={onTrain} /> : <WebStats />}
     </div>
   );

@@ -12,6 +12,7 @@ import {
   startGuard,
 } from "../lib/guard";
 import { creditNote, repsFor, splitLines, splitTraining } from "../lib/accountView";
+import { ManualTrain } from "../components/ManualTrain";
 
 const ACTIVITY_KEY = "smk.lastActivity";
 
@@ -43,6 +44,7 @@ interface GuardAccount {
 export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDone?: () => void }) {
   const state = useApp();
   const [activityId, setActivityId] = useState<ActivityId>(readActivity);
+  const [mode, setMode] = useState<"camera" | "manual">("camera");
   const [camera, setCamera] = useState(false);
   const [ended, setEnded] = useState(false);
   const [sessionReps, setSessionReps] = useState(0);
@@ -263,6 +265,31 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
         <p className="page-sub">Jede Wiederholung ist Bildschirmzeit.</p>
       </header>
 
+      <div className="segment manual-segment" role="tablist" aria-label="Trainingsart">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "camera"}
+          className={`segment-btn ${mode === "camera" ? "active" : ""}`}
+          onClick={() => setMode("camera")}
+        >
+          Kamera
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "manual"}
+          className={`segment-btn ${mode === "manual" ? "active" : ""}`}
+          onClick={() => setMode("manual")}
+        >
+          Manuell
+        </button>
+      </div>
+
+      {mode === "manual" ? (
+        <ManualTrain />
+      ) : (
+        <>
       <div className="chips">
         {ACTIVITIES.map((item) => (
           <button
@@ -340,6 +367,8 @@ export function TrainView({ autoStart = 0, onDone }: { autoStart?: number; onDon
           </div>
         ))}
       </section>
+        </>
+      )}
     </div>
   );
 }

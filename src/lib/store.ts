@@ -1,6 +1,15 @@
 import { useSyncExternalStore } from "react";
 import { canStartParty, dayKeyOf, partyEndsAt, partyOverlapMinutes } from "./party";
 import { LEARN_BOX_MAX, gradeItem, learnStreak } from "./learn";
+import { ALL_WAYS_ON, anyWayOn, sanitizeGateWays } from "./gateWays";
+import {
+  DEFAULT_MANUAL_PRESETS,
+  MANUAL_MAX_DEFAULT,
+  addedMinutes,
+  manualMinutes,
+  sanitizeEntries,
+  sanitizePresets,
+} from "./manual";
 import type { MathDifficulty, MathKind } from "./math";
 import type {
   ActivityId,
@@ -11,7 +20,10 @@ import type {
   LearnDay,
   LearnItemProgress,
   LearnState,
+  GateWays,
   MailFilter,
+  ManualEntry,
+  ManualPreset,
   OpenPauseType,
   PartySession,
   PushupDepth,
@@ -53,6 +65,7 @@ export const DEFAULT_SETTINGS: Settings = {
   baselineMinutes: 184,
   episodeMinutes: 45,
   goalEnabled: true,
+  jokerEnabled: true,
   learnEnabled: true,
   learnNewPerDay: 5,
   learnReminderHour: 19,
@@ -70,6 +83,11 @@ export const DEFAULT_SETTINGS: Settings = {
   mathRepeatWrong: false,
   mailCount: 5,
   mailFilter: "inbox",
+  gateWays: ALL_WAYS_ON,
+  manualPresets: DEFAULT_MANUAL_PRESETS,
+  manualMaxMinutes: MANUAL_MAX_DEFAULT,
+  weeklySummary: true,
+  weeklySummaryHour: 19,
   groups: [
     {
       id: "social",
@@ -116,6 +134,8 @@ function defaultState(): AppState {
       ...DEFAULT_SETTINGS,
       perRep: { ...DEFAULT_SETTINGS.perRep },
       vocab: [...DEFAULT_SETTINGS.vocab],
+      gateWays: { ...DEFAULT_SETTINGS.gateWays },
+      manualPresets: DEFAULT_SETTINGS.manualPresets.map((preset) => ({ ...preset })),
       groups: DEFAULT_SETTINGS.groups.map((group) => ({ ...group, packages: [...group.packages] })),
     },
     days: {},
@@ -209,6 +229,7 @@ export function parseState(raw: string | null): AppState {
         },
         sessions: clampNum(value.sessions, 0, 0, 100000),
         party: clampNum(value.party, 0, 0, 100000),
+        manual: sanitizeEntries((value as { manual?: unknown }).manual),
       };
     }
     const partyLog = Array.isArray(parsed.partyLog)
@@ -306,6 +327,7 @@ export function parseState(raw: string | null): AppState {
         baselineMinutes: clampNum(settings.baselineMinutes, base.settings.baselineMinutes, 0, 720),
         episodeMinutes: clampNum(settings.episodeMinutes, base.settings.episodeMinutes, 0, 180),
         goalEnabled: settings.goalEnabled !== false,
+        jokerEnabled: settings.jokerEnabled !== false,
         learnEnabled: settings.learnEnabled !== false,
         learnNewPerDay: clampNum(settings.learnNewPerDay, base.settings.learnNewPerDay, 3, 10),
         learnReminderHour: clampNum(settings.learnReminderHour, base.settings.learnReminderHour, 0, 23),
@@ -339,6 +361,18 @@ export function parseState(raw: string | null): AppState {
           settings.mailFilter === "promotions" || settings.mailFilter === "old30"
             ? settings.mailFilter
             : "inbox",
+        // Old stores have no gateWays: all four ways start on.
+        gateWays: sanitizeGateWays((settings as { gateWays?: unknown }).gateWays, ALL_WAYS_ON),
+        // Old stores have no manual presets; the five defaults come in.
+        manualPresets: sanitizePresets((settings as { manualPresets?: unknown }).manualPresets),
+        manualMaxMinutes: clampNum(
+          (settings as { manualMaxMinutes?: unknown }).manualMaxMinutes,
+          MANUAL_MAX_DEFAULT,
+          0,
+          240,
+        ),
+        weeklySummary: settings.weeklySummary !== false,
+        weeklySummaryHour: clampNum((settings as { weeklySummaryHour?: unknown }).weeklySummaryHour, 19, 0, 23),
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -462,6 +496,62 @@ export function addReps(activity: ActivityId, reps: number): void {
   commit(next);
 }
 
+let manualSeq = 0;
+
+/**
+ * Book one manually entered set. It goes through the same credit as the
+ * camera (day.earned), so the guard's account is still the only one. The
+ * returned minutes are what this entry really added after fractions and cap.
+ */
+export function addManualEntry(
+  presetId: string,
+  amount: number,
+  now: number = Date.now(),
+): { entry: ManualEntry; minutes: number } | null {
+  const preset = state.settings.manualPresets.find((item) => item.id === presetId);
+  if (!preset) return null;
+  const units = Math.round(amount);
+  if (!Number.isFinite(units) || units <= 0) return null;
+  const next = withToday();
+  const day = next.days[dayKey()];
+  const entries = day.manual ?? [];
+  const cap = next.settings.manualMaxMinutes;
+  manualSeq += 1;
+  const entry: ManualEntry = {
+    id: `m${now}-${manualSeq}`,
+    presetId: preset.id,
+    name: preset.name,
+    unit: preset.unit,
+    amount: Math.min(10000, units),
+    rate: preset.rate,
+    minutes: 0,
+    at: now,
+  };
+  const delta = addedMinutes(entries, [...entries, entry], cap);
+  entry.minutes = delta;
+  day.manual = [...entries, entry];
+  day.earned += delta;
+  commit(next);
+  return { entry, minutes: delta };
+}
+
+/** Remove one manual entry and take its minutes back. Returns the minutes removed. */
+export function removeManualEntry(id: string): number {
+  const next = withToday();
+  const day = next.days[dayKey()];
+  const entries = day.manual ?? [];
+  if (!entries.some((entry) => entry.id === id)) return 0;
+  const cap = next.settings.manualMaxMinutes;
+  const before = manualMinutes(entries, cap);
+  const left = entries.filter((entry) => entry.id !== id);
+  const after = manualMinutes(left, cap);
+  const delta = Math.max(0, before - after);
+  day.manual = left;
+  day.earned = Math.max(0, day.earned - delta);
+  commit(next);
+  return delta;
+}
+
 export type StartResult = "ok" | "not-enough" | "debt-limit" | "invalid";
 
 /**
@@ -558,6 +648,12 @@ export interface SettingsPatch {
   mathRepeatWrong?: boolean;
   mailCount?: number;
   mailFilter?: MailFilter;
+  gateWays?: GateWays;
+  manualPresets?: ManualPreset[];
+  manualMaxMinutes?: number;
+  weeklySummary?: boolean;
+  weeklySummaryHour?: number;
+  jokerEnabled?: boolean;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
 }
@@ -569,6 +665,8 @@ export function updateSettings(patch: SettingsPatch): void {
     ...patch,
     perRep: { ...next.settings.perRep, ...(patch.perRep ?? {}) },
   };
+  // At least one way at the gate must stay on.
+  if (!anyWayOn(next.settings.gateWays)) next.settings.gateWays = { ...state.settings.gateWays };
   // A budget change applies to the day in progress, not just tomorrow.
   if (typeof patch.budget === "number") next.days[dayKey()].budget = next.settings.budget;
   commit(next);
@@ -717,4 +815,9 @@ export function resetLearnProgress(): void {
 
 export function eraseEverything(): void {
   commit({ ...defaultState(), settings: state.settings });
+}
+
+/** Replace the whole store with a state read from a backup file. */
+export function replaceState(next: AppState): void {
+  commit(next);
 }

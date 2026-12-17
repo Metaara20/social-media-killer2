@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import {
+  dayKey,
   eraseEverything,
   markAccountReset,
+  replaceState,
   resetAccount,
   resetLearnProgress,
   resetToday,
   updateSettings,
   useApp,
 } from "../lib/store";
-import { ACTIVITIES, type ActivityId, type PushupDepth } from "../lib/types";
+import { makeBackup, readBackup } from "../lib/backup";
+import { ACTIVITIES, type ActivityId, type AppState, type PushupDepth } from "../lib/types";
+import { toggleWay } from "../lib/gateWays";
 import {
   MATH_DIFFICULTY_LABEL,
   MATH_KINDS,
@@ -231,11 +235,44 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [google, setGoogle] = useState<GmailStatus | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleNote, setGoogleNote] = useState("");
+  const [backupNote, setBackupNote] = useState("");
+  const [pendingBackup, setPendingBackup] = useState<AppState | null>(null);
   const { settings } = state;
   const native = isNativeApp();
   const apkUrl = native ? APK_FALLBACK : new URL("social-media-killer.apk", document.baseURI).href;
   const debtLimit = useDelayedAction(LIMIT_WAIT_SECONDS);
   const trainingLimit = useDelayedAction(LIMIT_WAIT_SECONDS);
+
+  const exportBackup = () => {
+    try {
+      const blob = new Blob([makeBackup(state)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `social-media-killer-${dayKey()}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setBackupNote("Sicherung gespeichert.");
+    } catch {
+      setBackupNote("Die Sicherung konnte nicht gespeichert werden.");
+    }
+  };
+
+  const pickBackup = (file: File) => {
+    void file
+      .text()
+      .then((text) => {
+        const result = readBackup(text);
+        if (!result.ok) {
+          setPendingBackup(null);
+          setBackupNote(result.error);
+          return;
+        }
+        setPendingBackup(result.state);
+        setBackupNote("Sicherung gelesen. Mit „Ersetzen“ übernehmen.");
+      })
+      .catch(() => setBackupNote("Die Datei konnte nicht gelesen werden."));
+  };
 
   const protect = (run: () => void, title = "PIN eingeben") => {
     if (!settings.pin) {
@@ -369,8 +406,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               <section className="card">
                 <span className="label">Ein Ablauf: das Tor</span>
                 <p className="note">
-                  Jede überwachte App zeigt zuerst dasselbe Tor: tief atmen, 5 Rechenaufgaben oder „Doch nicht“. Danach
-                  kommt die Frage „Warum?“ und dann „Weiter zur App“.
+                  Jede überwachte App zeigt zuerst dasselbe Tor: tief atmen, 5 Rechenaufgaben, 3 Vokabeln oder
+                  „Doch nicht“. Danach kommt die Frage „Warum?“ und dann „Weiter zur App“.
                 </p>
                 <Toggle
                   label="Tor beim Öffnen zeigen"
@@ -400,6 +437,34 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   onChange={(pauseSkipMinutes) => updateSettings({ pauseSkipMinutes })}
                 />
                 <p className="tiny">Bei 0 erscheint das Tor bei jedem Öffnen.</p>
+              </section>
+
+              <section className="card">
+                <span className="label">Wege am Tor</span>
+                <p className="note">
+                  Welche Wege am Tor erscheinen. Mindestens einer bleibt an. „Vietnamesisch“ ist grau, wenn heute keine
+                  Wörter fällig sind.
+                </p>
+                <Toggle
+                  label="Tief atmen"
+                  checked={settings.gateWays.breath}
+                  onChange={(on) => updateSettings({ gateWays: toggleWay(settings.gateWays, "breath", on) })}
+                />
+                <Toggle
+                  label="5 Rechenaufgaben"
+                  checked={settings.gateWays.math}
+                  onChange={(on) => updateSettings({ gateWays: toggleWay(settings.gateWays, "math", on) })}
+                />
+                <Toggle
+                  label="Vietnamesisch (3 Wörter)"
+                  checked={settings.gateWays.vocab}
+                  onChange={(on) => updateSettings({ gateWays: toggleWay(settings.gateWays, "vocab", on) })}
+                />
+                <Toggle
+                  label="E-Mails aufräumen (mit Google)"
+                  checked={settings.gateWays.mail}
+                  onChange={(on) => updateSettings({ gateWays: toggleWay(settings.gateWays, "mail", on) })}
+                />
               </section>
 
               <section className="card">
@@ -546,6 +611,23 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 <p className="tiny">
                   Höhere Kurse heißen weniger Scrollen für die gleiche Arbeit. Ein höherer Kurs wird erst nach 30
                   Sekunden wirksam.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Manuelles Training</span>
+                <Range
+                  label="Tagesgrenze für manuell eingetragene Minuten"
+                  value={settings.manualMaxMinutes}
+                  min={0}
+                  max={120}
+                  step={5}
+                  suffix="Min"
+                  onChange={(manualMaxMinutes) => updateSettings({ manualMaxMinutes })}
+                />
+                <p className="tiny">
+                  Übungen und Kurse stehen im Tab Training unter „Manuell“. Die Grenze gilt nur für diese Einträge,
+                  nicht für die Kamera.
                 </p>
               </section>
 
@@ -734,6 +816,16 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 <p className="tiny">
                   Das Ziel ist jeden Tag dasselbe: unter deinem eigenen Limit bleiben. Die beste Serie wird gespeichert.
                 </p>
+                <Toggle
+                  label="Joker-Tag: ein verpasster Tag pro Woche"
+                  checked={settings.jokerEnabled}
+                  onChange={(jokerEnabled) => updateSettings({ jokerEnabled })}
+                />
+                <p className="tiny">
+                  Der erste Tag über dem Limit in einer Woche (Montag bis Sonntag) bricht die Serie nicht. Er zählt
+                  nicht als Tag dazu, und ein zweiter verpasster Tag in derselben Woche beendet die Serie. Im Kalender
+                  ist er markiert.
+                </p>
               </section>
 
               <section className="card">
@@ -835,6 +927,22 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   Leiser Kanal „Lernen“, ohne Ton. Android 13 fragt beim ersten Einschalten nach der Erlaubnis. Ist das
                   Tagespensum schon geschafft, bleibt die heutige Erinnerung aus. Genau zur Minute muss sie nicht
                   kommen.
+                </p>
+                <Toggle
+                  label="Wochenrückblick am Sonntag"
+                  checked={settings.weeklySummary}
+                  onChange={(weeklySummary) => updateSettings({ weeklySummary })}
+                />
+                {settings.weeklySummary && (
+                  <HourSelect
+                    label="Sonntags um"
+                    value={settings.weeklySummaryHour}
+                    onChange={(weeklySummaryHour) => updateSettings({ weeklySummaryHour })}
+                  />
+                )}
+                <p className="tiny">
+                  Eine leise Nachricht auf dem Kanal „Woche“ mit der genutzten und verdienten Zeit der letzten sieben
+                  Tage. Nur auf dem Handy.
                 </p>
               </section>
 
@@ -1271,6 +1379,41 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                     onConfirm={eraseEverything}
                   />
                 </div>
+                <span className="label backup-label">Sicherung</span>
+                <p className="note">
+                  Speichert Einstellungen, Tage, Training und Lernen als JSON-Datei. Kein Google-Token, nichts vom
+                  Wächter-Konto.
+                </p>
+                <div className="backup-row">
+                  <button className="btn ghost" onClick={exportBackup}>
+                    Sicherung speichern
+                  </button>
+                  <label className="btn ghost backup-pick">
+                    Sicherung laden
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) pickBackup(file);
+                        event.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
+                {backupNote && <p className="tiny">{backupNote}</p>}
+                {pendingBackup && (
+                  <DangerAction
+                    label="Sicherung ersetzen"
+                    question="Alle Daten auf diesem Gerät werden durch die Sicherung ersetzt. Fortfahren?"
+                    confirm="Ja, ersetzen"
+                    onConfirm={() => {
+                      replaceState(pendingBackup);
+                      setPendingBackup(null);
+                      setBackupNote("Sicherung eingelesen.");
+                    }}
+                  />
+                )}
               </section>
 
               {native && <GuardDebugCard />}

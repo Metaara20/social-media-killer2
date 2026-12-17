@@ -149,6 +149,10 @@ export function GuardDebugCard() {
             <b>{data.flow || "—"}</b>
           </div>
           <div className="debug-row">
+            <span>Tastatur am Feld</span>
+            <b>{data.imeAttached ? "ja" : "nein"}</b>
+          </div>
+          <div className="debug-row">
             <span>Tor erneut nach</span>
             <b>{data.sessionMinutes} Min</b>
           </div>

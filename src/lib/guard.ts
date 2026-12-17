@@ -7,6 +7,10 @@ export interface GuardStatus {
   usageAccess: boolean;
   overlay: boolean;
   running: boolean;
+  /** Battery optimisation is off for this app. */
+  batteryExempt: boolean;
+  /** Notifications are allowed for this app. */
+  notifications: boolean;
 }
 
 export interface GuardGroupInfo {
@@ -69,6 +73,8 @@ export interface GuardDebug {
   gateStep: string;
   /** "Ablauf: Tor → Atmen → Warum → App · jetzt: …" */
   flow: string;
+  /** True when the last text field in an overlay really took the keyboard. */
+  imeAttached: boolean;
   /** Minutes in one visit before the gate comes again. */
   sessionMinutes: number;
   /** Is the why question asked after a finished way? */
@@ -104,6 +110,8 @@ export interface GuardReason {
 
 export interface GuardDayStat {
   day: string;
+  /** False for an empty row of the 14-day window: the day has no data. */
+  recorded: boolean;
   /** Minutes earned by training. */
   earned: number;
   /** Minutes earned by learning, maths or mail. */
@@ -142,6 +150,8 @@ interface GuardApi {
   gmailSignOut(): Promise<GmailReply>;
   openUsageSettings(): Promise<void>;
   openOverlaySettings(): Promise<void>;
+  openBatterySettings(): Promise<void>;
+  openNotificationSettings(): Promise<void>;
   configure(options: {
     groups: string;
     bonus: number;
@@ -186,6 +196,11 @@ interface GuardApi {
     gmailClientId: string;
     mailCount: number;
     mailFilter: string;
+    wayBreath: boolean;
+    wayMath: boolean;
+    wayVocab: boolean;
+    wayMail: boolean;
+    jokerEnabled: boolean;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -288,12 +303,28 @@ export function gmailError(error: unknown): string {
   return "Die Google-Anmeldung hat nicht geklappt. Versuche es noch einmal.";
 }
 
-const unavailable = (): GuardStatus => ({ native: false, usageAccess: false, overlay: false, running: false });
+const unavailable = (): GuardStatus => ({
+  native: false,
+  usageAccess: false,
+  overlay: false,
+  running: false,
+  batteryExempt: false,
+  notifications: false,
+});
 
 export async function guardStatus(): Promise<GuardStatus> {
   if (!isNativeApp()) return unavailable();
   try {
-    return await Guard.status();
+    const raw = (await Guard.status()) as Partial<GuardStatus> | null;
+    return {
+      native: raw?.native !== false,
+      usageAccess: raw?.usageAccess === true,
+      overlay: raw?.overlay === true,
+      running: raw?.running === true,
+      batteryExempt: raw?.batteryExempt === true,
+      // Older builds do not know the two fields: do not nag about them.
+      notifications: raw?.notifications !== false,
+    };
   } catch {
     return unavailable();
   }
@@ -307,6 +338,16 @@ export async function openUsageSettings(): Promise<void> {
 export async function openOverlaySettings(): Promise<void> {
   if (!isNativeApp()) return;
   await Guard.openOverlaySettings().catch(() => undefined);
+}
+
+export async function openBatterySettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.openBatterySettings().catch(() => undefined);
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.openNotificationSettings().catch(() => undefined);
 }
 
 /** The apps that can actually be launched on this phone, or a known list in a browser. */
@@ -377,8 +418,10 @@ export async function configureGuard(
     reason: settings.reason.slice(0, 120),
     vocab: JSON.stringify(settings.vocab.slice(0, 5)),
     altBonus: Math.max(0, Math.round(settings.altBonus)),
-    learnVocab: JSON.stringify(settings.learnVocabAlt ? learn.due.slice(0, 3) : []),
-    learnOptions: JSON.stringify(settings.learnVocabAlt ? learn.options.slice(0, 12) : []),
+    // The gate way asks three due words whenever the course is on; the lock
+    // screen still checks `learnVocabAlt` itself before using them.
+    learnVocab: JSON.stringify(learn.due.slice(0, 3)),
+    learnOptions: JSON.stringify(learn.options.slice(0, 12)),
     learnTtsRate: settings.learnTtsRate,
     learnVocabAlt: settings.learnVocabAlt,
     mathKinds: JSON.stringify(settings.mathKinds),
@@ -394,6 +437,11 @@ export async function configureGuard(
     gmailClientId: gmailClientId(),
     mailCount: Math.max(3, Math.min(10, Math.round(settings.mailCount))),
     mailFilter: settings.mailFilter,
+    wayBreath: settings.gateWays.breath,
+    wayMath: settings.gateWays.math,
+    wayVocab: settings.gateWays.vocab,
+    wayMail: settings.gateWays.mail,
+    jokerEnabled: settings.jokerEnabled,
   }).catch(() => undefined);
 }
 
@@ -418,6 +466,7 @@ export async function guardStats(): Promise<GuardDayStat[]> {
     const days = Array.isArray(raw?.days) ? raw.days : [];
     return days.map((day) => ({
       day: `${day?.day ?? ""}`,
+      recorded: day?.recorded !== false,
       earned: num(day?.earned),
       earnedAlt: num(day?.earnedAlt),
       used: num(day?.used),
@@ -583,6 +632,7 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       learnQueued: num(raw.learnQueued),
       gateStep: `${raw.gateStep ?? ""}`,
       flow: `${raw.flow ?? ""}`,
+      imeAttached: raw.imeAttached === true,
       sessionMinutes: num(raw.sessionMinutes ?? 10),
       whyEnabled: raw.whyEnabled !== false,
       gmailConnected: Boolean(raw.gmailConnected),

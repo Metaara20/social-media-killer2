@@ -7,10 +7,12 @@ import { LearnView } from "./views/Learn";
 import { VI_ITEMS } from "./data/vi";
 import { buildDayPlan, vocabAlternative } from "./lib/learn";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
+import { cancelWeeklySummary, scheduleWeeklySummary } from "./lib/weeklyNotify";
 import { BreathBreak } from "./components/BreathBreak";
 import { FirstPinPrompt } from "./components/FirstPin";
 import {
   dayKey,
+  daysAgo,
   learnAnswer,
   markAccountReset,
   needsAccountReset,
@@ -20,6 +22,7 @@ import {
 } from "./lib/store";
 import {
   configureGuard,
+  guardStats,
   guardStatus,
   isNativeApp,
   refreshGuard,
@@ -39,6 +42,7 @@ interface InstallPromptEvent extends Event {
 const TABS: { id: Tab; label: string; path: string }[] = [
   { id: "home", label: "Zeit", path: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
   { id: "train", label: "Training", path: "M4 14h2V10H4v4Zm14 0h2V10h-2v4ZM6 12h12M2 12h2m16 0h2" },
+  { id: "learn", label: "Lernen", path: "M4 6h16M4 12h10M4 18h7M18 15l2 2-2 2" },
   { id: "stats", label: "Statistik", path: "M5 19V10m7 9V5m7 14v-6" },
   {
     id: "settings",
@@ -47,8 +51,27 @@ const TABS: { id: Tab; label: string; path: string }[] = [
   },
 ];
 
+const NAV_HINT_KEY = "smk.navHint.v1";
+
+function navHintSeen(): boolean {
+  try {
+    return localStorage.getItem(NAV_HINT_KEY) === "done";
+  } catch {
+    return true;
+  }
+}
+
+function markNavHintSeen(): void {
+  try {
+    localStorage.setItem(NAV_HINT_KEY, "done");
+  } catch {
+    // private mode: the hint simply comes back next start
+  }
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("home");
+  const [navHint, setNavHint] = useState(() => !navHintSeen());
   const [cameraRequest, setCameraRequest] = useState(0);
   const [installEvent, setInstallEvent] = useState<InstallPromptEvent | null>(null);
   // Bumped when the app comes back to the front, so the guard gets a fresh
@@ -61,12 +84,14 @@ export default function App() {
   const today = dayKey();
   const learnDone = state.learn.days[today]?.done === true;
   // Three due items plus wrong choices for the lock screen's vocabulary card.
+  // The words the gate and the lock screen may ask. Course off or plan done:
+  // empty, so the vocabulary way shows "Heute erledigt" and stays disabled.
   const learnVocab = useMemo(
     () =>
-      state.settings.learnVocabAlt
+      state.settings.learnEnabled && !learnDone
         ? vocabAlternative(VI_ITEMS, state.learn.items, today)
         : { due: [], options: [] },
-    [state.settings.learnVocabAlt, state.learn.items, today],
+    [state.settings.learnEnabled, learnDone, state.learn.items, today],
   );
 
   // Once, on the very first start: recommend a PIN without blocking anything.
@@ -135,6 +160,35 @@ export default function App() {
     learnDone,
     today,
   ]);
+
+  // One quiet summary on Sunday evening. Re-planned on every start and data
+  // change, so it always carries the newest seven days.
+  useEffect(() => {
+    if (!native) return;
+    if (!state.settings.weeklySummary) {
+      void cancelWeeklySummary();
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      const keys = new Set(Array.from({ length: 7 }, (_, index) => daysAgo(index)));
+      let used = 0;
+      let earned = 0;
+      let resisted = 0;
+      const days = await guardStats();
+      for (const day of days) {
+        if (!keys.has(day.day)) continue;
+        used += day.used;
+        earned += day.earned + day.earnedAlt;
+        resisted += day.apps.reduce((sum, app) => sum + app.resisted, 0);
+      }
+      if (!alive) return;
+      await scheduleWeeklySummary({ used, earned, resisted }, new Date(), state.settings.weeklySummaryHour);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [native, state.settings.weeklySummary, state.settings.weeklySummaryHour, state.days, ledgerPing, today]);
 
   // A tap on the study reminder lands on the learning view.
   useEffect(() => {
@@ -206,7 +260,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [native, state.settings, earned, ledgerPing, state.learn.items, state.settings.learnVocabAlt]);
+  }, [native, state.settings, earned, ledgerPing, state.learn.items, state.settings.learnVocabAlt, learnVocab]);
 
   const install = async () => {
     if (!installEvent) return;
@@ -240,6 +294,7 @@ export default function App() {
               setCameraRequest((count) => count + 1);
             }}
             onLearn={() => setTab("learn")}
+            onStats={() => setTab("stats")}
           />
         )}
         {tab === "learn" && (
@@ -258,6 +313,22 @@ export default function App() {
         )}
         {tab === "settings" && <SettingsView onInstall={installEvent ? install : undefined} />}
       </main>
+
+      {navHint && (
+        <div className="nav-hint" role="status">
+          <span>Training und Vietnamesisch findest du unten in der Leiste.</span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              markNavHintSeen();
+              setNavHint(false);
+            }}
+          >
+            Alles klar
+          </button>
+        </div>
+      )}
 
       <nav className="nav">
         {TABS.map((item) => (
@@ -281,7 +352,12 @@ export default function App() {
                 <path d={item.path} />
               </svg>
             </span>
-            <span className="nav-label">{item.label}</span>
+            <span className="nav-label">
+              {item.label}
+              {item.id === "learn" && state.settings.learnEnabled && !learnDone && (
+                <span className="nav-dot" aria-label="Heute noch offen" />
+              )}
+            </span>
           </button>
         ))}
       </nav>

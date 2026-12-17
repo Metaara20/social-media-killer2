@@ -183,7 +183,9 @@ public class GuardService extends Service {
                                   int borrowWaitSeconds, String afterBreath,
                                   int sessionMinutes, boolean whyEnabled,
                                   boolean mathRepeatWrong, String gmailClientId,
-                                  int mailCount, String mailFilter) {
+                                  int mailCount, String mailFilter,
+                                  boolean wayBreath, boolean wayMath, boolean wayVocab, boolean wayMail,
+                                  boolean jokerEnabled) {
         SharedPreferences store = prefs(context);
         // Also rolling over here: a config that arrives after midnight must
         // still remember yesterday's borrows before it replaces the numbers.
@@ -232,6 +234,11 @@ public class GuardService extends Service {
                 .putBoolean("mathRepeatWrong", mathRepeatWrong)
                 .putInt("mailCount", Math.max(3, Math.min(10, mailCount)))
                 .putString("mailFilter", mailFilter == null ? "inbox" : mailFilter)
+                .putBoolean("wayBreath", wayBreath)
+                .putBoolean("wayMath", wayMath)
+                .putBoolean("wayVocab", wayVocab)
+                .putBoolean("wayMail", wayMail)
+                .putBoolean("jokerEnabled", jokerEnabled)
                 .apply();
         // The one place that knows whether a client ID exists.
         GmailAuth.setClientId(context, gmailClientId);
@@ -602,6 +609,8 @@ public class GuardService extends Service {
         result.put("goalMet", store.getBoolean("streakUnder", false));
         result.put("gateStep", store.getString("gateStep", ""));
         result.put("flow", flowLine(store));
+        // True when the last text field in an overlay really took the keyboard.
+        result.put("imeAttached", store.getBoolean("imeAttached", false));
         result.put("sessionMinutes", Math.max(1, store.getInt("sessionMinutes", 10)));
         result.put("whyEnabled", store.getBoolean("whyEnabled", true));
         result.put("gmailConnected", GmailAuth.configured(context) && GmailAuth.connected(context));
@@ -636,6 +645,22 @@ public class GuardService extends Service {
 
     public static void stop(Context context) {
         context.stopService(new Intent(context, GuardService.class));
+    }
+
+    /** Monday of the week a yyyy-mm-dd day belongs to, as yyyy-mm-dd. */
+    private static String weekKeyOf(String day) {
+        try {
+            String[] parts = day.split("-");
+            Calendar cal = Calendar.getInstance();
+            cal.clear();
+            cal.set(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]) - 1, Integer.parseInt(parts[2]));
+            int dow = cal.get(Calendar.DAY_OF_WEEK);
+            int back = dow == Calendar.SUNDAY ? 6 : dow - 2;
+            cal.add(Calendar.DAY_OF_MONTH, -back);
+            return dayKeyOf(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH));
+        } catch (Exception error) {
+            return day;
+        }
     }
 
     /** Padded, so the ledger's yyyy-mm-dd keys accept it. */
@@ -915,8 +940,12 @@ public class GuardService extends Service {
         int carry = Math.min(totalLimits(store), Math.max(0, store.getInt("dayLeft", 0)));
         // The series is finalised with yesterday's own status: under the limit
         // means one more day, over it means a fresh start.
+        // One joker per Monday-based week: a single missed day keeps the
+        // series alive (without adding a day), a second miss ends it.
         StreakRule.Result series = StreakRule.nextDay(store.getBoolean("streakUnder", false),
-                store.getInt("streakCount", 0), store.getInt("streakBest", 0));
+                store.getInt("streakCount", 0), store.getInt("streakBest", 0),
+                store.getBoolean("jokerEnabled", true), weekKeyOf(previousDayKey()),
+                store.getString("jokerWeek", ""));
 
         // A party can cross midnight. Only the part before midnight belongs to
         // yesterday's statistics; today starts a fresh party segment at 00:00
@@ -959,6 +988,7 @@ public class GuardService extends Service {
                 .putInt("streakCount", series.count)
                 .putInt("streakBest", series.best)
                 .putBoolean("streakUnder", true)
+                .putString("jokerWeek", series.jokerWeek)
                 .apply();
         overlayDirty = true;
     }
@@ -1459,6 +1489,9 @@ public class GuardService extends Service {
 
             JSObject day = new JSObject();
             day.put("day", key);
+            // Only a day the guard really stored has data; empty rows from the
+            // fixed 14-day window stay "no data" in the calendar and strip.
+            day.put("recorded", raw != null);
             day.put("earned", earned);
             day.put("earnedAlt", earnedAlt);
             day.put("used", used);
@@ -2193,7 +2226,6 @@ public class GuardService extends Service {
         final long endAt = System.currentTimeMillis() + length * 1000L;
         final int[] right = {0};
         final int[] minutes = {0};
-        final boolean[] busy = {false};
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
@@ -2214,18 +2246,28 @@ public class GuardService extends Service {
         task.setPadding(0, dp(18), 0, dp(14));
         content.addView(task);
 
-        final EditText input = new EditText(this);
-        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        input.setRawInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        input.setGravity(Gravity.CENTER);
-        input.setTextSize(30);
-        input.setTextColor(Color.parseColor("#C8FA4B"));
-        input.setHint("Antwort");
-        input.setHintTextColor(Color.parseColor("#6E6E78"));
-        input.setSingleLine(true);
-        content.addView(input, new LinearLayout.LayoutParams(dp(230), dp(62)));
+        // The answer is a plain TextView, not an EditText: this overlay stays
+        // NOT focusable and never asks for the system keyboard. Every digit
+        // comes from the in-overlay pad right below it.
+        final StringBuilder typed = new StringBuilder();
+        final TextView answerView = text("", 30, Color.parseColor("#C8FA4B"), true);
+        answerView.setGravity(Gravity.CENTER);
+        GradientDrawable answerShape = new GradientDrawable();
+        answerShape.setCornerRadius(dp(14));
+        answerShape.setColor(Color.parseColor("#1B1B20"));
+        answerView.setBackground(answerShape);
+        content.addView(answerView, new LinearLayout.LayoutParams(dp(230), dp(56)));
+
+        final Runnable[] next = new Runnable[1];
+        final Runnable[] submit = new Runnable[1];
+        final Runnable paint = () -> answerView.setText(typed.toString());
+        final Runnable onKey = () -> {
+            paint.run();
+            Object answerNow = task.getTag();
+            // Auto-submit as soon as the typed answer has the answer's length.
+            if (answerNow != null && typed.length() >= answerNow.toString().length()) submit[0].run();
+        };
+        content.addView(numberPad(typed, onKey, () -> submit[0].run()));
 
         TextView quit = text("Aufhören", 13, Color.parseColor("#B9B9C2"), false);
         quit.setPadding(0, dp(16), 0, 0);
@@ -2248,18 +2290,14 @@ public class GuardService extends Service {
         root.addView(count, countParams);
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        addOverlay(root, "math", group == null ? null : group.id, true);
-
-        final Runnable[] next = new Runnable[1];
-        final Runnable[] submit = new Runnable[1];
+        addOverlay(root, "math", group == null ? null : group.id);
 
         next[0] = () -> {
             String[] item = mathTask();
             task.setText(item[0]);
             task.setTag(item[1]);
-            busy[0] = true;
-            input.setText("");
-            busy[0] = false;
+            typed.setLength(0);
+            paint.run();
             if (gate) timer.setText(Math.min(gateTasks, right[0] + 1) + " / " + gateTasks);
         };
 
@@ -2267,10 +2305,10 @@ public class GuardService extends Service {
             if (!"math".equals(overlayKind)) return;
             Object answer = task.getTag();
             if (answer == null) return;
-            String typed = input.getText().toString().trim();
-            if (typed.isEmpty()) return;
+            String value = typed.toString().trim();
+            if (value.isEmpty()) return;
             if (pendingCheck != null) handler.removeCallbacks(pendingCheck);
-            if (typed.equals(answer.toString())) {
+            if (value.equals(answer.toString())) {
                 vibrate(25);
                 right[0] += 1;
                 score.setText(gate ? right[0] + " geschafft" : right[0] + " richtig");
@@ -2285,56 +2323,16 @@ public class GuardService extends Service {
                 next[0].run();
                 return;
             }
-            shake(input);
+            shake(answerView);
             vibrate(110);
             if (prefs.getBoolean("mathRepeatWrong", false)) {
-                // The same task stays; only the field is cleared.
-                busy[0] = true;
-                input.setText("");
-                busy[0] = false;
+                // The same task stays; only the answer is cleared.
+                typed.setLength(0);
+                paint.run();
             } else {
                 next[0].run();
             }
         };
-
-        input.addTextChangedListener(new android.text.TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
-
-            @Override
-            public void afterTextChanged(android.text.Editable s) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                if (busy[0] || s == null) return;
-                Object answer = task.getTag();
-                String typed = s.toString().trim();
-                if (answer == null || typed.isEmpty()) return;
-                if (pendingCheck != null) handler.removeCallbacks(pendingCheck);
-                String wanted = answer.toString();
-                // One digit: count as soon as it is right. Longer answers wait
-                // for OK or 700 ms without another digit.
-                if (wanted.length() == 1 && typed.equals(wanted)) {
-                    submit[0].run();
-                    return;
-                }
-                if (typed.length() >= wanted.length()) {
-                    pendingCheck = submit[0];
-                    handler.postDelayed(pendingCheck, 700L);
-                }
-            }
-        });
-
-        input.setOnEditorActionListener((v, actionId, event) -> {
-            boolean done = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
-                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER);
-            if (!done) return false;
-            submit[0].run();
-            return true;
-        });
 
         if (!gate) {
             final Runnable[] tick = new Runnable[1];
@@ -2371,7 +2369,6 @@ public class GuardService extends Service {
                 count.setVisibility(View.GONE);
                 content.setVisibility(View.VISIBLE);
                 next[0].run();
-                focusAndType(input, root);
             }, 450L);
         };
         tick[0].run();
@@ -3172,8 +3169,10 @@ public class GuardService extends Service {
                 : WindowManager.LayoutParams.TYPE_PHONE;
         int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+        // A focusable overlay needs neither FLAG_NOT_FOCUSABLE nor
+        // FLAG_ALT_FOCUSABLE_IM: both make the window no input-method target,
+        // so the keyboard could never attach to the answer or reason field.
         if (!focusable) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        if (focusable) flags |= WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
         if ("hint".equals(kind)) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -3258,7 +3257,9 @@ public class GuardService extends Service {
         String step = store.getString("gateStep", "");
         String now;
         if ("breathe".equals(step)) now = "Atmen";
-        else if ("math".equals(step) || "mail".equals(step)) now = "Rechnen";
+        else if ("math".equals(step)) now = "Rechnen";
+        else if ("vocab".equals(step)) now = "Vokabeln";
+        else if ("mail".equals(step)) now = "Mails";
         else if ("why".equals(step)) now = "Warum";
         else if ("done".equals(step)) now = "App";
         else now = "Tor";
@@ -3309,33 +3310,66 @@ public class GuardService extends Service {
             content.addView(quote);
         }
 
-        int[] plan = breathPlan(prefs, "open");
-        final Button breathe = button("Tief atmen · " + plan[1] + " s",
-                Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
-        breathe.setTextSize(18);
-        breathe.setOnClickListener(v -> startGateBreath(group, foreground));
-        LinearLayout.LayoutParams breatheParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(62));
-        breatheParams.topMargin = dp(26);
-        content.addView(breathe, breatheParams);
+        // Same order on every visit: Atmen, Mathe, Vietnamesisch, Mails.
+        // A switched-off way is skipped; the vocabulary way stays in place as
+        // "Heute erledigt" when nothing is due, so the buttons never jump.
+        boolean wayBreath = prefs.getBoolean("wayBreath", true);
+        boolean wayMath = prefs.getBoolean("wayMath", true);
+        boolean wayVocab = prefs.getBoolean("wayVocab", true);
+        boolean wayMail = prefs.getBoolean("wayMail", true);
 
-        final Button maths = outlineButton("5 Rechenaufgaben", Color.parseColor("#F2F2F5"));
-        maths.setTextSize(16);
-        maths.setOnClickListener(v -> showGateMath(group, foreground));
-        LinearLayout.LayoutParams mathParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
-        mathParams.topMargin = dp(10);
-        content.addView(maths, mathParams);
+        // Positions never change; one way only gets the small tag
+        // "Heute vorgeschlagen": the way chosen least recently.
+        final String suggested = suggestedWay();
+
+        if (wayBreath) {
+            int[] plan = breathPlan(prefs, "open");
+            final Button breathe = button("Tief atmen · " + plan[1] + " s",
+                    Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+            breathe.setTextSize(18);
+            breathe.setOnClickListener(v -> {
+                noteWayUsed("breath");
+                startGateBreath(group, foreground);
+            });
+            addWayButton(content, breathe, "breath".equals(suggested), 62, 26, Color.parseColor("#0A0A0B"));
+        }
+
+        if (wayMath) {
+            final Button maths = outlineButton("5 Rechenaufgaben", Color.parseColor("#F2F2F5"));
+            maths.setTextSize(16);
+            maths.setOnClickListener(v -> {
+                noteWayUsed("math");
+                showGateMath(group, foreground);
+            });
+            addWayButton(content, maths, "math".equals(suggested), 54, 10, Color.parseColor("#C8FA4B"));
+        }
+
+        if (wayVocab) {
+            boolean vocabReady = !learnVocabItems().isEmpty();
+            final Button vocab = outlineButton(vocabReady ? "Vietnamesisch (3 Wörter)" : "Vietnamesisch · Heute erledigt",
+                    Color.parseColor("#F2F2F5"));
+            vocab.setTextSize(16);
+            vocab.setEnabled(vocabReady);
+            vocab.setAlpha(vocabReady ? 1f : 0.4f);
+            if (vocabReady) {
+                vocab.setOnClickListener(v -> {
+                    noteWayUsed("vocab");
+                    showGateVocab(group, foreground);
+                });
+            }
+            addWayButton(content, vocab, vocabReady && "vocab".equals(suggested), 54, 10,
+                    Color.parseColor("#C8FA4B"));
+        }
 
         // The mail way exists only with a client ID and a connected account.
-        if (mailReady()) {
+        if (wayMail && mailReady()) {
             final Button mail = outlineButton(mailCountLabel(), Color.parseColor("#F2F2F5"));
             mail.setTextSize(16);
-            mail.setOnClickListener(v -> showMailFlow(group, foreground, false));
-            LinearLayout.LayoutParams mailParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
-            mailParams.topMargin = dp(10);
-            content.addView(mail, mailParams);
+            mail.setOnClickListener(v -> {
+                noteWayUsed("mail");
+                showMailFlow(group, foreground, false);
+            });
+            addWayButton(content, mail, "mail".equals(suggested), 54, 10, Color.parseColor("#C8FA4B"));
         }
 
         TextView leave = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
@@ -3354,6 +3388,63 @@ public class GuardService extends Service {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         addOverlay(root, "gate", group.id);
+    }
+
+    /** Adds a way button; the suggested one gets a small tag inside its corner. */
+    private void addWayButton(LinearLayout content, View way, boolean suggested, int height, int topMargin,
+                              int tagColor) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(height));
+        params.topMargin = dp(topMargin);
+        if (!suggested) {
+            content.addView(way, params);
+            return;
+        }
+        FrameLayout box = new FrameLayout(this);
+        box.addView(way, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        TextView tag = text("Heute vorgeschlagen", 10, tagColor, true);
+        tag.setPadding(0, dp(5), dp(12), 0);
+        // The button below is a real Button and draws with its own elevation;
+        // a higher elevation keeps the tag on top of it.
+        tag.setElevation(dp(8));
+        box.addView(tag, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END));
+        content.addView(box, params);
+    }
+
+    private static final String[] WAY_KEYS = {"breath", "math", "vocab", "mail"};
+
+    /** Remembers when a way was chosen, for the "Heute vorgeschlagen" tag. */
+    private void noteWayUsed(String way) {
+        prefs.edit().putLong("wayUsed_" + way, System.currentTimeMillis()).apply();
+    }
+
+    /**
+     * The way chosen least recently; ties follow the fixed order Atmen, Mathe,
+     * Vietnamesisch, Mails. Only ways that can be chosen right now count.
+     */
+    private String suggestedWay() {
+        boolean vocabReady = prefs.getBoolean("wayVocab", true) && !learnVocabItems().isEmpty();
+        boolean mailOk = prefs.getBoolean("wayMail", true) && mailReady();
+        boolean[] usable = {
+                prefs.getBoolean("wayBreath", true),
+                prefs.getBoolean("wayMath", true),
+                vocabReady,
+                mailOk
+        };
+        String best = null;
+        long bestAt = Long.MAX_VALUE;
+        for (int index = 0; index < WAY_KEYS.length; index++) {
+            if (!usable[index]) continue;
+            long at = prefs.getLong("wayUsed_" + WAY_KEYS[index], 0L);
+            if (at < bestAt) {
+                bestAt = at;
+                best = WAY_KEYS[index];
+            }
+        }
+        return best;
     }
 
     /** Way one: the breathing pause. "Weiter" unlocks only after the time. */
@@ -3423,6 +3514,89 @@ public class GuardService extends Service {
     /** Way two: five mixed tasks from the same generator. No minutes here. */
     private void showGateMath(Group group, String foreground) {
         startMathRound(group, 5, foreground);
+    }
+
+    /** Way three: three due Vietnamese words as multiple choice. No minutes. */
+    private void showGateVocab(Group group, String foreground) {
+        showGateVocabStep(group, foreground, 0);
+    }
+
+    private void showGateVocabStep(final Group group, final String foreground, final int index) {
+        removeOverlay();
+        pauseVideoOnce();
+        setGateStep("vocab");
+        final List<String[]> items = learnVocabItems();
+        if (items.isEmpty()) {
+            showGateOverlay(group, accountLeft(), foreground);
+            return;
+        }
+        final int spot = Math.max(0, Math.min(index, items.size() - 1));
+        final String[] item = items.get(spot);
+        final String itemId = item[0];
+        final String viText = item[1];
+        final String meaning = item[2];
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Vietnamesisch · " + (spot + 1) + "/" + items.size(), 13,
+                Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Was heißt das?", 26, Color.WHITE, true));
+        TextView word = text(viText, 32, Color.parseColor("#C8FA4B"), true);
+        word.setPadding(0, dp(14), 0, dp(10));
+        content.addView(word);
+
+        // Four choices: the right meaning and three from the course pool.
+        List<String> options = new ArrayList<>();
+        options.add(meaning);
+        for (String other : learnOptions()) {
+            if (options.size() >= 4) break;
+            if (!other.equals(meaning) && !options.contains(other)) options.add(other);
+        }
+        for (String[] other : items) {
+            if (options.size() >= 4) break;
+            if (!other[2].equals(meaning) && !options.contains(other[2])) options.add(other[2]);
+        }
+        Collections.shuffle(options);
+
+        for (final String option : options) {
+            Button choice = outlineButton(option, Color.parseColor("#F2F2F5"));
+            choice.setTextSize(16);
+            choice.setOnClickListener(v -> {
+                // The app owns the Leitner boxes; the guard only queues answers.
+                boolean right = option.equals(meaning);
+                queueLearnAnswer(itemId, right);
+                if (right) {
+                    vibrate(20);
+                    speak(viText);
+                } else {
+                    shake(choice);
+                    Toast.makeText(this, "Richtig wäre: " + meaning, Toast.LENGTH_SHORT).show();
+                }
+                if (spot + 1 < items.size()) {
+                    showGateVocabStep(group, foreground, spot + 1);
+                } else {
+                    gatePassed(group, "Vokabeln", foreground);
+                }
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+            params.topMargin = dp(8);
+            content.addView(choice, params);
+        }
+
+        TextView back = text("Zurück zum Tor", 14, Color.parseColor("#B9B9C2"), false);
+        back.setPadding(0, dp(16), 0, dp(6));
+        back.setOnClickListener(v -> showGateOverlay(group, accountLeft(), foreground));
+        content.addView(back, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "gate", group == null ? null : group.id);
     }
 
     /* -------------------------------------------------------------- gmail */
@@ -3994,6 +4168,10 @@ public class GuardService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         ownParams.topMargin = dp(14);
         content.addView(own, ownParams);
+        final TextView whyImeHint = text("Tippe auf das Feld", 13, Color.parseColor("#B9B9C2"), false);
+        whyImeHint.setPadding(0, dp(8), 0, 0);
+        whyImeHint.setVisibility(View.GONE);
+        content.addView(whyImeHint);
 
         final Button go = button("Weiter zur App", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
         go.setTextSize(18);
@@ -4017,7 +4195,7 @@ public class GuardService extends Service {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER));
         addOverlay(root, "gate", group.id, true);
-        focusAndType(own, root);
+        focusAndType(own, root, whyImeHint);
     }
 
     /** The flow ends here: the app is usable, the session clock starts again. */
@@ -4059,10 +4237,82 @@ public class GuardService extends Service {
                 .start();
     }
 
-    /** Request the field and the number keyboard, after the window exists. */
-    private void focusAndType(final EditText input, final View root) {
+    /**
+     * The 3×4 number pad for answers in overlays: 1–9, ⌫, 0, OK. Big keys
+     * (64 dp), a light haptic tick and a small press animation. No minus key:
+     * maths tasks never have a negative answer.
+     */
+    private LinearLayout numberPad(final StringBuilder typed, final Runnable onKey, final Runnable onOk) {
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.VERTICAL);
+        String[][] rows = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}, {"⌫", "0", "OK"}};
+        for (String[] row : rows) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (final String label : row) {
+                Button key = padKey(label);
+                key.setOnClickListener(v -> {
+                    vibrate(12);
+                    if ("OK".equals(label)) {
+                        onOk.run();
+                        return;
+                    }
+                    if ("⌫".equals(label)) {
+                        if (typed.length() > 0) typed.deleteCharAt(typed.length() - 1);
+                    } else if (typed.length() < 4) {
+                        typed.append(label);
+                    }
+                    onKey.run();
+                });
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(64), 1f);
+                params.setMargins(dp(4), dp(4), dp(4), dp(4));
+                line.addView(key, params);
+            }
+            pad.addView(line);
+        }
+        return pad;
+    }
+
+    /** One key of the number pad: 64 dp high, bold label, press scale 0.96. */
+    private Button padKey(String label) {
+        Button key = new Button(this);
+        key.setText(label);
+        key.setTextSize("OK".equals(label) ? 20 : 24);
+        key.setAllCaps(false);
+        key.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        key.setTextColor(Color.parseColor("OK".equals(label) ? "#0A0A0B" : "#F2F2F5"));
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(14));
+        shape.setColor(Color.parseColor("OK".equals(label) ? "#C8FA4B" : "#1B1B20"));
+        key.setBackground(shape);
+        key.setPadding(0, 0, 0, 0);
+        key.setMinimumHeight(dp(64));
+        key.setMinimumWidth(dp(64));
+        key.setStateListAnimator(null);
+        key.setOnTouchListener((view, event) -> {
+            int action = event.getAction();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(60L).start();
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(80L).start();
+            }
+            return false;
+        });
+        return key;
+    }
+
+    /**
+     * Request the field and the keyboard after the window exists. Wait while
+     * the overlay has no window token. If the field has no focus after 800 ms,
+     * ask once more; if that fails too, show
+     * a quiet line ("Tippe auf das Feld") and record imeAttached=false for
+     * the debug card.
+     */
+    private void focusAndType(final EditText input, final View root, final TextView fallback) {
+        prefs.edit().putBoolean("imeAttached", false).apply();
         final Runnable show = () -> {
-            if (overlay == null || input.getWindowToken() == null) return;
+            if (overlay == null) return;
             try {
                 input.requestFocus();
                 InputMethodManager keyboard =
@@ -4072,9 +4322,38 @@ public class GuardService extends Service {
                 // the field still works with a tap
             }
         };
-        // Two tries: Samsung needs the second one after the window is settled.
-        root.postDelayed(show, 150L);
-        root.postDelayed(show, 400L);
+        final Runnable check = () -> {
+            if (overlay == null) return;
+            boolean attached = input.hasFocus() && input.getWindowToken() != null;
+            prefs.edit().putBoolean("imeAttached", attached).apply();
+            if (!attached && fallback != null) fallback.setVisibility(View.VISIBLE);
+        };
+        // The overlay can be added before its window has a token. Retry every
+        // 100 ms until the token is there (max 1.5 s), then keep the old flow.
+        final int[] waits = {0};
+        final Runnable attach = new Runnable() {
+            @Override
+            public void run() {
+                if (overlay == null) return;
+                if (overlay.getWindowToken() == null && waits[0] < 15) {
+                    waits[0] += 1;
+                    root.postDelayed(this, 100L);
+                    return;
+                }
+                show.run();
+                // First try after the window is added; Samsung sometimes needs a second one.
+                root.postDelayed(() -> {
+                    if (overlay == null) return;
+                    if (input.hasFocus() && input.getWindowToken() != null) {
+                        prefs.edit().putBoolean("imeAttached", true).apply();
+                        return;
+                    }
+                    show.run();
+                    root.postDelayed(check, 400L);
+                }, 800L);
+            }
+        };
+        root.postDelayed(attach, 150L);
     }
 
     /** The small lime pill near the bottom: five and one minute left. */
