@@ -13,13 +13,16 @@
  * | gate     | SKIP                     | idle    | only inside `pauseSkipMinutes`    |
  * | gate     | CHOOSE_BREATH            | breathe | way 1                             |
  * | gate     | CHOOSE_MATH              | math    | way 2                             |
- * | gate     | CHOOSE_MAIL              | mail    | way 3, only when Gmail is linked  |
+ * | gate     | CHOOSE_VOCAB             | vocab   | way 3, three due Vietnamese words |
+ * | gate     | CHOOSE_MAIL              | mail    | way 4, only when Gmail is linked  |
  * | breathe  | STEP_DONE                | why     | step finished                     |
  * | math     | STEP_DONE                | why     | step finished                     |
+ * | vocab    | STEP_DONE                | why     | step finished                     |
  * | mail     | STEP_DONE                | why     | step finished                     |
- * | breathe  | STEP_CANCEL              | gate    | back to the three ways            |
- * | math     | STEP_CANCEL              | gate    | back to the three ways            |
- * | mail     | STEP_CANCEL              | gate    | back to the three ways            |
+ * | breathe  | STEP_CANCEL              | gate    | back to the ways                  |
+ * | math     | STEP_CANCEL              | gate    | back to the ways                  |
+ * | vocab    | STEP_CANCEL              | gate    | back to the ways                  |
+ * | mail     | STEP_CANCEL              | gate    | back to the ways                  |
  * | any step | SCREEN_OFF / SCREEN_ON   | same    | never drops a running step        |
  * | why      | WHY_DONE / WHY_SKIP      | done    | `done` means the app may be used  |
  * | why      | STEP_CANCEL              | gate    | back to the three ways            |
@@ -28,7 +31,9 @@
  * | any      | other                    | same    | unknown events change nothing     |
  *
  * `why` is left out when the setting is off: a finished step goes to `done`
- * at once. `mail` is only reachable when Gmail is connected.
+ * at once. `vocab` is only reachable when the course is on and words are due;
+ * `mail` is only reachable when Gmail is connected. Which ways are switched
+ * on in the settings is decided by the caller (see `gateWays.ts`).
  *
  * Caller contract: send RESET when the watched app goes to the background,
  * and give the returned `lastExitAt` back as `opts.lastExitAt` next time. The
@@ -36,7 +41,7 @@
  * this flow and never lets the visit through.
  */
 
-export type GatePhase = "idle" | "gate" | "breathe" | "math" | "mail" | "why" | "done";
+export type GatePhase = "idle" | "gate" | "breathe" | "math" | "vocab" | "mail" | "why" | "done";
 
 export type GateEvent =
   | "ENTER"
@@ -46,6 +51,7 @@ export type GateEvent =
   | "EMPTY"
   | "CHOOSE_BREATH"
   | "CHOOSE_MATH"
+  | "CHOOSE_VOCAB"
   | "CHOOSE_MAIL"
   | "STEP_DONE"
   | "STEP_CANCEL"
@@ -80,6 +86,8 @@ export interface GateOptions {
   pauseSkipMinutes: number;
   /** Ask "Warum öffnest du …?" after a finished way. Default true. */
   whyEnabled: boolean;
+  /** The "Vietnamesisch (3 Wörter)" way exists. Default false. */
+  vocabEnabled: boolean;
   /** The "5 E-Mails aufräumen" way exists. Default false. */
   mailEnabled: boolean;
   /** Which window is locked, when the caller sends LOCKED. */
@@ -100,7 +108,7 @@ export function initialGate(lastExitAt: number | null = null): GateState {
   return { ...GATE_IDLE, lastExitAt };
 }
 
-const running: GatePhase[] = ["breathe", "math", "mail"];
+const running: GatePhase[] = ["breathe", "math", "vocab", "mail"];
 
 /** A step that can be finished or cancelled. */
 export function isRunningStep(state: GateState): boolean {
@@ -113,6 +121,7 @@ function options(partial: Partial<GateOptions>): GateOptions {
     lastExitAt: partial.lastExitAt ?? null,
     pauseSkipMinutes: Math.max(0, partial.pauseSkipMinutes ?? 5),
     whyEnabled: partial.whyEnabled ?? true,
+    vocabEnabled: partial.vocabEnabled ?? false,
     mailEnabled: partial.mailEnabled ?? false,
     lockReason: partial.lockReason ?? "night",
   };
@@ -170,11 +179,18 @@ export function nextGate(state: GateState, event: GateEvent, partial: Partial<Ga
     return state;
   }
 
-  if (event === "CHOOSE_BREATH" || event === "CHOOSE_MATH" || event === "CHOOSE_MAIL") {
+  if (event === "CHOOSE_BREATH" || event === "CHOOSE_MATH" || event === "CHOOSE_VOCAB" || event === "CHOOSE_MAIL") {
     if (state.phase !== "gate") return state;
     const phase: GatePhase =
-      event === "CHOOSE_BREATH" ? "breathe" : event === "CHOOSE_MATH" ? "math" : "mail";
+      event === "CHOOSE_BREATH"
+        ? "breathe"
+        : event === "CHOOSE_MATH"
+          ? "math"
+          : event === "CHOOSE_VOCAB"
+            ? "vocab"
+            : "mail";
     if (phase === "mail" && !opts.mailEnabled) return state;
+    if (phase === "vocab" && !opts.vocabEnabled) return state;
     return { ...state, phase, skipped: false };
   }
 
@@ -184,7 +200,13 @@ export function nextGate(state: GateState, event: GateEvent, partial: Partial<Ga
   }
 
   if (event === "STEP_CANCEL") {
-    if (state.phase !== "breathe" && state.phase !== "math" && state.phase !== "mail" && state.phase !== "why") {
+    if (
+      state.phase !== "breathe" &&
+      state.phase !== "math" &&
+      state.phase !== "vocab" &&
+      state.phase !== "mail" &&
+      state.phase !== "why"
+    ) {
       return state;
     }
     return { ...state, phase: "gate", screenOff: false };
@@ -199,7 +221,7 @@ export function nextGate(state: GateState, event: GateEvent, partial: Partial<Ga
 }
 
 /** The step name the debug card shows: "Ablauf: Tor → Atmen → Warum → App". */
-export function stepLabel(state: GateState): "Tor" | "Atmen" | "Rechnen" | "Mails" | "Warum" | "App" {
+export function stepLabel(state: GateState): "Tor" | "Atmen" | "Rechnen" | "Vokabeln" | "Mails" | "Warum" | "App" {
   if (state.locked) return "Tor";
   switch (state.phase) {
     case "gate":
@@ -208,6 +230,8 @@ export function stepLabel(state: GateState): "Tor" | "Atmen" | "Rechnen" | "Mail
       return "Atmen";
     case "math":
       return "Rechnen";
+    case "vocab":
+      return "Vokabeln";
     case "mail":
       return "Mails";
     case "why":

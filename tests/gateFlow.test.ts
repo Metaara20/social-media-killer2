@@ -15,6 +15,7 @@ const opts = (patch: Partial<GateOptions> = {}): Partial<GateOptions> => ({
   lastExitAt: null,
   pauseSkipMinutes: 5,
   whyEnabled: true,
+  vocabEnabled: false,
   mailEnabled: false,
   ...patch,
 });
@@ -107,6 +108,22 @@ describe("the gate flow", () => {
     const state = run(initialGate(), ["ENTER", "CHOOSE_MATH", "STEP_DONE"], { whyEnabled: false });
     expect(state.phase).toBe("done");
     expect(stepLabel(state)).toBe("App");
+  });
+
+  test("the vocabulary way is a passage: gate → vocab → why", () => {
+    // Without the course or due words the way is not reachable.
+    expect(run(initialGate(), ["ENTER", "CHOOSE_VOCAB"]).phase).toBe("gate");
+    const state = run(initialGate(), ["ENTER", "CHOOSE_VOCAB"], { vocabEnabled: true });
+    expect(state.phase).toBe("vocab");
+    expect(stepLabel(state)).toBe("Vokabeln");
+    expect(isRunningStep(state)).toBe(true);
+    expect(run(state, ["STEP_DONE"]).phase).toBe("why");
+    expect(run(state, ["STEP_CANCEL"]).phase).toBe("gate");
+    expect(run(state, ["STEP_CANCEL"], { vocabEnabled: true }).phase).toBe("gate");
+    // Screen off keeps the vocabulary step alive as well.
+    const dark = nextGate(state, "SCREEN_OFF", opts({ vocabEnabled: true }));
+    expect(dark.phase).toBe("vocab");
+    expect(nextGate(dark, "SCREEN_ON", opts({ vocabEnabled: true })).phase).toBe("vocab");
   });
 
   test("the mail way only exists when Gmail is connected", () => {

@@ -13,13 +13,16 @@ kommt, nie die Reihenfolge. Der Code dazu liegt in `src/lib/gateFlow.ts`
 | gate     | SKIP                     | idle    | nur innerhalb `pauseSkipMinutes`        |
 | gate     | CHOOSE_BREATH            | breathe | Weg 1                                  |
 | gate     | CHOOSE_MATH              | math    | Weg 2                                  |
-| gate     | CHOOSE_MAIL              | mail    | Weg 3, nur mit verbundenem Google      |
+| gate     | CHOOSE_VOCAB             | vocab   | Weg 3, drei fällige Vokabeln           |
+| gate     | CHOOSE_MAIL              | mail    | Weg 4, nur mit verbundenem Google      |
 | breathe  | STEP_DONE                | why     | Weg geschafft                          |
 | math     | STEP_DONE                | why     | Weg geschafft                          |
+| vocab    | STEP_DONE                | why     | Weg geschafft                          |
 | mail     | STEP_DONE                | why     | Weg geschafft                          |
-| breathe  | STEP_CANCEL              | gate    | zurück zu den drei Wegen               |
-| math     | STEP_CANCEL              | gate    | zurück zu den drei Wegen               |
-| mail     | STEP_CANCEL              | gate    | zurück zu den drei Wegen               |
+| breathe  | STEP_CANCEL              | gate    | zurück zu den Wegen                    |
+| math     | STEP_CANCEL              | gate    | zurück zu den Wegen                    |
+| vocab    | STEP_CANCEL              | gate    | zurück zu den Wegen                    |
+| mail     | STEP_CANCEL              | gate    | zurück zu den Wegen                    |
 | why      | STEP_CANCEL              | gate    | zurück zu den drei Wegen               |
 | why      | WHY_DONE / WHY_SKIP      | done    | die App ist frei                       |
 | done     | ENTER / SESSION          | gate    | der nächste Besuch beginnt von vorn    |
@@ -43,12 +46,24 @@ Dann erscheint das Sperrbild mit „Zeit zurückholen“. Es gibt keinen Durchga
 
 ### 3. Das Tor
 
-Immer derselbe Bildschirm: Titel „Bevor du …“, die Restzeit und drei Wege.
+Immer derselbe Bildschirm mit derselben Reihenfolge: Titel „Bevor du …“,
+die Restzeit und die Wege.
 
 - **Tief atmen** — die Atem-Animation, Stufe wie bisher. Mit der Einstellung
   „Atmen + Aufgabe“ (Standard an) kommt eine kleine Rechenaufgabe dazu.
 - **5 Rechenaufgaben** — Plus, Minus, Mal und Geteilt gemischt, nach Stufe.
+- **Vietnamesisch (3 Wörter)** — drei fällige Wörter aus dem Kurs, vi →
+  Deutsch als Auswahl. Ist der Kurs aus oder heute alles erledigt, steht der
+  Weg grau als „Heute erledigt“ da; er verschwindet nicht.
 - **5 E-Mails aufräumen** — nur sichtbar, wenn Google verbunden ist.
+
+Jeder Weg lässt sich in den Einstellungen unter „Wege am Tor“ aus- und
+wieder einschalten; mindestens einer bleibt immer an.
+
+Die Positionen der Wege stehen fest. Ein Weg trägt den kleinen Zusatz
+„Heute vorgeschlagen“: der Weg, der am längsten nicht gewählt wurde
+(Gleichstand: Atmen, Mathe, Vietnamesisch, Mails). Es wird nichts gelernt und
+nichts versteckt; nur die letzte Wahl je Weg wird gespeichert.
 
 Darunter steht immer „Doch nicht“: die App wird verlassen.
 
