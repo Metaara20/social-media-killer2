@@ -11,6 +11,16 @@ import {
   useApp,
 } from "../lib/store";
 import { makeBackup, readBackup } from "../lib/backup";
+import {
+  NOTION_DB_ID,
+  clearNotionToken,
+  markNotionAuto,
+  notionConfigured,
+  notionToken,
+  saveNotionToken,
+  syncNotion,
+  testNotionConnection,
+} from "../lib/notion";
 import { ACTIVITIES, type ActivityId, type AppState, type PushupDepth } from "../lib/types";
 import { toggleWay } from "../lib/gateWays";
 import {
@@ -70,7 +80,7 @@ import { tapFeedback } from "../lib/haptics";
 
 const APK_FALLBACK = "https://metaara20.github.io/social-media-killer2/social-media-killer.apk";
 
-type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "learn" | "math" | "account";
+type SectionId = "apps" | "pauses" | "training" | "limits" | "goals" | "learn" | "math" | "account" | "notion";
 
 function HourSelect({
   label,
@@ -237,6 +247,10 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [googleNote, setGoogleNote] = useState("");
   const [backupNote, setBackupNote] = useState("");
   const [pendingBackup, setPendingBackup] = useState<AppState | null>(null);
+  const [notionValue, setNotionValue] = useState(() => notionToken());
+  const [notionSaved, setNotionSaved] = useState(() => notionConfigured());
+  const [notionBusy, setNotionBusy] = useState(false);
+  const [notionNote, setNotionNote] = useState("");
   const { settings } = state;
   const native = isNativeApp();
   const apkUrl = native ? APK_FALLBACK : new URL("social-media-killer.apk", document.baseURI).href;
@@ -272,6 +286,42 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
         setBackupNote("Sicherung gelesen. Mit „Ersetzen“ übernehmen.");
       })
       .catch(() => setBackupNote("Die Datei konnte nicht gelesen werden."));
+  };
+
+  const saveNotion = () => {
+    const clean = saveNotionToken(notionValue);
+    setNotionValue(clean);
+    setNotionSaved(clean.length > 0);
+    setNotionNote(clean ? "Token gespeichert." : "Token gelöscht.");
+  };
+
+  const testNotion = () => {
+    if (!notionValue.trim()) return;
+    setNotionBusy(true);
+    setNotionNote("Notion wird gefragt …");
+    void testNotionConnection(notionValue)
+      .then((result) => {
+        setNotionNote(result.ok ? `Verbunden mit „${result.title || "Datenbank"}“.` : result.error ?? "Keine Verbindung.");
+      })
+      .finally(() => setNotionBusy(false));
+  };
+
+  const syncNotionNow = () => {
+    setNotionBusy(true);
+    setNotionNote("Synchronisiere …");
+    void syncNotion(state)
+      .then((result) => {
+        if (result.ok) markNotionAuto(dayKey());
+        setNotionNote(result.ok ? result.message ?? "Synchronisiert." : result.error ?? "Sync fehlgeschlagen.");
+      })
+      .finally(() => setNotionBusy(false));
+  };
+
+  const removeNotion = () => {
+    clearNotionToken();
+    setNotionValue("");
+    setNotionSaved(false);
+    setNotionNote("Token gelöscht.");
   };
 
   const protect = (run: () => void, title = "PIN eingeben") => {
@@ -340,6 +390,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     { id: "learn", label: "Lernen", emoji: "🇻🇳", summary: learnSummary(settings) },
     { id: "math", label: "Kopfrechnen", emoji: "🧮", summary: mathSummary(settings) },
     { id: "account", label: "Konto & Geräte", emoji: "🔐", summary: accountSummary(settings, guard, native) },
+    { id: "notion", label: "Notion", emoji: "🗒️", summary: notionSaved ? "Sync an" : "Token fehlt" },
   ];
   const current = sections.find((item) => item.id === section);
 
@@ -1417,6 +1468,59 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               </section>
 
               {native && <GuardDebugCard />}
+            </>
+          )}
+
+          {section === "notion" && (
+            <>
+              <section className="card">
+                <span className="label">Notion-Sync</span>
+                <p className="note">
+                  Ein Eintrag pro Tag in deiner Notion-Datenbank. Die App legt fehlende Spalten an und aktualisiert den
+                  Eintrag des Tages, statt einen zweiten anzulegen.
+                </p>
+                <p className="tiny">Datenbank-ID: {NOTION_DB_ID}</p>
+                <input
+                  className="reason-input notion-token"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={notionValue}
+                  placeholder="Notion-Token einfügen"
+                  aria-label="Notion-Token"
+                  onChange={(event) => setNotionValue(event.target.value)}
+                />
+                <div className="row-gap">
+                  <button className="btn primary" disabled={notionBusy} onClick={saveNotion}>
+                    Token speichern
+                  </button>
+                  <button className="btn" disabled={!notionValue.trim() || notionBusy} onClick={testNotion}>
+                    {notionBusy ? "Notion wird gefragt …" : "Verbindung testen"}
+                  </button>
+                  <button className="btn" disabled={!notionSaved || notionBusy} onClick={syncNotionNow}>
+                    Jetzt synchronisieren
+                  </button>
+                  <button className="btn ghost" disabled={!notionSaved || notionBusy} onClick={removeNotion}>
+                    Token löschen
+                  </button>
+                </div>
+                {notionNote && <p className="tiny">{notionNote}</p>}
+                <p className="tiny">
+                  Der Token bleibt nur auf diesem Gerät und wird nie in eine Sicherung geschrieben. Die App
+                  synchronisiert einmal pro Tag automatisch den heutigen Eintrag.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Spalten</span>
+                <p className="note">
+                  Titel (Tag), Datum, Genutzt, Verdient, Geborgt, Manuell, Vietnamesisch richtig und Notiz.
+                </p>
+                <p className="tiny">
+                  „Notiz“ hält den letzten „Warum?“-Grund des Tages. „Vietnamesisch richtig“ zählt die richtigen
+                  Antworten im Kurs. Die Einrichtung steht in docs/notion-sync.md.
+                </p>
+              </section>
             </>
           )}
         </>

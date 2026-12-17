@@ -8,6 +8,7 @@ import { VI_ITEMS } from "./data/vi";
 import { buildDayPlan, vocabAlternative } from "./lib/learn";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
 import { cancelWeeklySummary, scheduleWeeklySummary } from "./lib/weeklyNotify";
+import { markNotionAuto, notionAutoDue, notionConfigured, syncNotion } from "./lib/notion";
 import { BreathBreak } from "./components/BreathBreak";
 import { FirstPinPrompt } from "./components/FirstPin";
 import {
@@ -189,6 +190,14 @@ export default function App() {
       alive = false;
     };
   }, [native, state.settings.weeklySummary, state.settings.weeklySummaryHour, state.days, ledgerPing, today]);
+
+  // Notion: upsert today's row once per day when a token is saved. A failed
+  // try waits for the next day; the settings button can always sync again.
+  useEffect(() => {
+    if (!native || !notionConfigured() || !notionAutoDue(today)) return;
+    markNotionAuto(today);
+    void syncNotion(state, { scope: "today" });
+  }, [native, today, ledgerPing, state]);
 
   // A tap on the study reminder lands on the learning view.
   useEffect(() => {
