@@ -53,6 +53,15 @@ jobs:
           PASS=$(sed -n 's/^storePassword=//p' keystore/keystore.properties)
           keytool -list -keystore keystore/social-media-killer.p12 -storetype PKCS12 -storepass "$PASS" -alias socialmediakiller
 
+      # The pure account and streak rules, checked on every push.
+      - name: Run the JVM rule tests
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon \
+            --tests "app.socialmediakiller.StreakRuleTest" \
+            --tests "app.socialmediakiller.MailCreditTest"
+
       - name: Build debug APK
         working-directory: android
         env:

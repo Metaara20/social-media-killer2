@@ -11,6 +11,13 @@ export interface StreakDay {
   allowed: number;
   /** Part of `allowed` that was borrowed. It does not count as a good day. */
   borrowed?: number;
+  /** False for a gap day the ledger filled in: the calendar shows "no data". */
+  recorded?: boolean;
+}
+
+export interface StreakOptions {
+  /** One joker per Monday-based week keeps the series after one missed day. */
+  joker?: boolean;
 }
 
 export interface StreakResult {
@@ -37,25 +44,57 @@ export function dayUnderLimit(day: StreakDay): boolean {
   return used <= own;
 }
 
+/** Monday of the week a YYYY-MM-DD day belongs to. Weeks start on Monday. */
+export function weekStartOf(day: string): string {
+  const date = parseKey(day);
+  if (!date) return day;
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return keyOf(date);
+}
+
+/**
+ * The missed days a joker covers: one per Monday-based week, always the first
+ * missed day of that week. A second miss in the same week ends the series.
+ * Weeks reset on Monday through the week key itself.
+ */
+export function jokerDays(days: StreakDay[], enabled: boolean): Set<string> {
+  const forgiven = new Set<string>();
+  if (!enabled) return forgiven;
+  const usedWeeks = new Set<string>();
+  for (const row of days) {
+    if (dayUnderLimit(row)) continue;
+    const week = weekStartOf(row.day);
+    if (usedWeeks.has(week)) continue;
+    usedWeeks.add(week);
+    forgiven.add(row.day);
+  }
+  return forgiven;
+}
+
 /**
  * `days` is chronological and its last entry is today. A day that is over
  * the limit ends the series, including today — the friendly message is the
- * caller's job.
+ * caller's job. With `joker`, the first missed day of each week is forgiven;
+ * it keeps the series alive but does not add a day.
  */
-export function computeStreak(days: StreakDay[], best = 0): StreakResult {
-  const today = days.length > 0 ? dayUnderLimit(days[days.length - 1]) : false;
+export function computeStreak(days: StreakDay[], best = 0, options: StreakOptions = {}): StreakResult {
+  const forgiven = jokerDays(days, options.joker === true);
+  const last = days.length > 0 ? days[days.length - 1] : null;
+  const today = last ? dayUnderLimit(last) : false;
+  const todayForgiven = last ? forgiven.has(last.day) : false;
   let count = 0;
   for (let index = days.length - 1; index >= 0; index -= 1) {
-    if (!dayUnderLimit(days[index])) break;
-    count += 1;
+    const row = days[index];
+    if (dayUnderLimit(row)) count += 1;
+    else if (!forgiven.has(row.day)) break;
   }
-  if (!today) count = 0;
-  const yesterday = days.length > 1 ? dayUnderLimit(days[days.length - 2]) : false;
+  const yesterdayRow = days.length > 1 ? days[days.length - 2] : null;
+  const yesterdayGood = yesterdayRow ? dayUnderLimit(yesterdayRow) || forgiven.has(yesterdayRow.day) : false;
   return {
     count,
     best: Math.max(Math.max(0, Math.round(best)), count),
     today,
-    broke: yesterday && !today,
+    broke: yesterdayGood && !today && !todayForgiven,
   };
 }
 
@@ -130,11 +169,12 @@ export function streakDaysFromLedger(
         // them out again through `borrowed`.
         allowed: Math.max(0, base + carry + borrowed),
         borrowed,
+        recorded: true,
       });
       // What is left of the day is the next day's carry; below zero it is debt.
       carry = Math.max(-Math.max(0, whole(maxDebt)), Math.min(whole(budget), base - used));
     } else {
-      rows.push({ day: key, used: 0, allowed: Math.max(0, whole(budget) + carry), borrowed: 0 });
+      rows.push({ day: key, used: 0, allowed: Math.max(0, whole(budget) + carry), borrowed: 0, recorded: false });
     }
     cursor.setDate(cursor.getDate() + 1);
   }

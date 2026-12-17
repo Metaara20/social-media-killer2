@@ -7,6 +7,10 @@ package app.socialmediakiller;
  * Using the limit up exactly still counts, which the old `left > 0` did not.
  * Borrowed minutes are not earned, so a day that needed them does not count.
  *
+ * Joker: with the setting on, the first missed day of a Monday-based week
+ * keeps the series alive. The joker day does not add a day, and a second
+ * missed day in the same week ends the series. A new week resets the joker.
+ *
  * Plain Java, no Android code, so a JVM test can check it.
  */
 public final class StreakRule {
@@ -34,19 +38,48 @@ public final class StreakRule {
         public final int count;
         /** Best series ever, never below {@link #count}. */
         public final int best;
+        /** Week whose joker was spent by this missed day; the old one when none. */
+        public final String jokerWeek;
 
-        Result(int count, int best) {
+        Result(int count, int best, String jokerWeek) {
             this.count = count;
             this.best = best;
+            this.jokerWeek = jokerWeek == null ? "" : jokerWeek;
         }
     }
 
-    /**
-     * Midnight: a day under the limit adds one day, a day over it starts again
-     * at zero. The best series keeps the highest value it ever had.
-     */
+    /** Midnight without a joker setting: a good day adds one, a bad day starts at zero. */
     public static Result nextDay(boolean underYesterday, int count, int best) {
-        int streak = underYesterday ? Math.max(0, count) + 1 : 0;
-        return new Result(streak, Math.max(Math.max(0, best), streak));
+        return nextDay(underYesterday, count, best, false, "", "");
+    }
+
+    /**
+     * Midnight with the joker rule.
+     *
+     * @param underYesterday was yesterday at or under its own limit?
+     * @param missedWeek     Monday of yesterday's week (yyyy-mm-dd)
+     * @param usedJokerWeek  week whose joker is already spent ("" when none)
+     */
+    public static Result nextDay(boolean underYesterday, int count, int best,
+                                 boolean jokerEnabled, String missedWeek, String usedJokerWeek) {
+        int safeCount = Math.max(0, count);
+        int safeBest = Math.max(0, best);
+        String spent = usedJokerWeek == null ? "" : usedJokerWeek;
+        if (underYesterday) {
+            int streak = safeCount + 1;
+            return new Result(streak, Math.max(safeBest, streak), spent);
+        }
+        if (jokerAvailable(jokerEnabled, missedWeek, spent)) {
+            // The joker keeps the series alive but does not add a day.
+            return new Result(safeCount, safeBest, missedWeek);
+        }
+        return new Result(0, safeBest, spent);
+    }
+
+    /** Is this week's joker still free for a missed day? */
+    public static boolean jokerAvailable(boolean enabled, String missedWeek, String usedJokerWeek) {
+        if (!enabled) return false;
+        if (missedWeek == null || missedWeek.isEmpty()) return false;
+        return !missedWeek.equals(usedJokerWeek == null ? "" : usedJokerWeek);
     }
 }

@@ -107,4 +107,52 @@ public class StreakRuleTest {
         assertEquals(1, next.best);
         assertEquals(0, StreakRule.nextDay(false, -6, -2).count);
     }
+
+    /* ------------------------------------------------------------- joker */
+
+    @Test
+    public void theFirstMissInAWeekKeepsTheSeriesWithoutAddingADay() {
+        StreakRule.Result next = StreakRule.nextDay(false, 5, 9, true, "2026-12-07", "");
+        assertEquals(5, next.count);
+        assertEquals(9, next.best);
+        assertEquals("2026-12-07", next.jokerWeek);
+    }
+
+    @Test
+    public void aSecondMissInTheSameWeekEndsTheSeries() {
+        StreakRule.Result next = StreakRule.nextDay(false, 5, 9, true, "2026-12-07", "2026-12-07");
+        assertEquals(0, next.count);
+        assertEquals(9, next.best);
+    }
+
+    @Test
+    public void aNewWeekResetsTheJoker() {
+        // Spent in the week of 7 December, free again in the week of 14 December.
+        assertFalse(StreakRule.jokerAvailable(true, "2026-12-07", "2026-12-07"));
+        assertTrue(StreakRule.jokerAvailable(true, "2026-12-14", "2026-12-07"));
+        StreakRule.Result next = StreakRule.nextDay(false, 5, 9, true, "2026-12-14", "2026-12-07");
+        assertEquals(5, next.count);
+        assertEquals("2026-12-14", next.jokerWeek);
+    }
+
+    @Test
+    public void withoutTheSettingAJokerIsNeverUsed() {
+        assertFalse(StreakRule.jokerAvailable(false, "2026-12-07", ""));
+        assertEquals(0, StreakRule.nextDay(false, 5, 9, false, "2026-12-07", "").count);
+        assertEquals("", StreakRule.nextDay(false, 5, 9, false, "2026-12-07", "").jokerWeek);
+    }
+
+    @Test
+    public void aGoodDayKeepsTheSpentJokerAndAddsOne() {
+        StreakRule.Result next = StreakRule.nextDay(true, 5, 9, true, "2026-12-07", "2026-12-07");
+        assertEquals(6, next.count);
+        assertEquals("2026-12-07", next.jokerWeek);
+    }
+
+    @Test
+    public void aMissingWeekKeyNeverUsesTheJoker() {
+        assertFalse(StreakRule.jokerAvailable(true, "", ""));
+        assertFalse(StreakRule.jokerAvailable(true, null, ""));
+        assertEquals(0, StreakRule.nextDay(false, 5, 9, true, "", "").count);
+    }
 }
