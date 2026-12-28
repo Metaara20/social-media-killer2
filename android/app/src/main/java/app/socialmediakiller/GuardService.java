@@ -26,6 +26,9 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -305,6 +308,24 @@ public class GuardService extends Service {
             return 0;
         }
         return total;
+    }
+
+    /**
+     * The cached Daily Plan and its credit settings from the app. The Notion
+     * token stays on this device and is never logged.
+     */
+    public static void savePlanConfig(Context context, String token, String tasksJson,
+                                      int bonus, int maxMinutes, boolean way) {
+        SharedPreferences store = prefs(context);
+        store.edit()
+                .putString("notionToken", token == null ? "" : token.trim())
+                .putString("planTasks", tasksJson == null ? "[]" : tasksJson)
+                .putInt("planBonus", Math.max(0, Math.min(15, bonus)))
+                .putInt("planMaxMinutes", Math.max(0, Math.min(60, maxMinutes)))
+                .putBoolean("planWay", way)
+                .apply();
+        overlayDirty = true;
+        refresh(context);
     }
 
     /** Called when the custom lock wallpaper is picked or removed. */
@@ -2519,6 +2540,9 @@ public class GuardService extends Service {
             addFullAltButton(content, "E-Mails aufräumen · " + mailCount() + " Mails · je 20 s",
                     () -> showMailFlow(group, null, true));
         }
+        if (prefs.getBoolean("planWay", true)) {
+            addPlanButton(content, group);
+        }
         addFullAltButton(content, "💪 Trainieren", () -> {
             requestTab(this, "train");
             openApp();
@@ -2919,29 +2943,254 @@ public class GuardService extends Service {
         return words;
     }
 
-    /** Opens Notion; the credit only exists after the app really opened. */
-    private void openNotion() {
-        int bonus = Math.max(0, prefs.getInt("altBonus", 2));
-        try {
-            Intent intent = getPackageManager().getLaunchIntentForPackage("notion.id");
-            if (intent == null) {
-                Toast.makeText(this, "Notion ist nicht installiert.", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            if (bonus > 0) {
-                prefs.edit().putInt("freeCredit", Math.max(0, prefs.getInt("freeCredit", 0)) + bonus).apply();
-            }
-            recordAlternative("notion", bonus);
-            removeOverlay();
-            Toast.makeText(this, bonus > 0 ? "Notion geöffnet · +" + bonus + " Min" : "Notion geöffnet",
-                    Toast.LENGTH_SHORT).show();
-            overlayDirty = true;
-            refresh(this);
-        } catch (Exception error) {
-            Toast.makeText(this, "Notion ließ sich nicht öffnen.", Toast.LENGTH_SHORT).show();
+    /* ----------------------------------------------------------- daily plan */
+
+    /** One open Daily Plan task from the cached plan. */
+    private static final class PlanTask {
+        final String id;
+        final String text;
+        /** "block" for a page to-do, "page" for a database task row. */
+        final String mode;
+        final String doneProp;
+        final String doneType;
+
+        PlanTask(String id, String text, String mode, String doneProp, String doneType) {
+            this.id = id;
+            this.text = text;
+            this.mode = mode;
+            this.doneProp = doneProp;
+            this.doneType = doneType;
         }
+    }
+
+    private List<PlanTask> planTasks() {
+        List<PlanTask> tasks = new ArrayList<>();
+        try {
+            JSONArray array = new JSONArray(prefs.getString("planTasks", "[]"));
+            for (int index = 0; index < array.length(); index++) {
+                JSONObject item = array.optJSONObject(index);
+                if (item == null) continue;
+                String id = item.optString("id", "").trim();
+                if (id.isEmpty()) continue;
+                tasks.add(new PlanTask(
+                        id,
+                        item.optString("text", "Aufgabe"),
+                        "page".equals(item.optString("mode", "block")) ? "page" : "block",
+                        item.optString("doneProp", ""),
+                        "status".equals(item.optString("doneType", "checkbox")) ? "status" : "checkbox"));
+            }
+        } catch (Exception ignored) {
+            // a broken cache means no tasks, never a crash
+        }
+        return tasks;
+    }
+
+    private String planTasksJsonWithout(String doneId) {
+        JSONArray keep = new JSONArray();
+        for (PlanTask task : planTasks()) {
+            if (task.id.equals(doneId)) continue;
+            try {
+                keep.put(new JSONObject()
+                        .put("id", task.id)
+                        .put("text", task.text)
+                        .put("mode", task.mode)
+                        .put("doneProp", task.doneProp)
+                        .put("doneType", task.doneType));
+            } catch (Exception ignored) {
+                // skip one unreadable task
+            }
+        }
+        return keep.toString();
+    }
+
+    /** True when Android reports a usable internet connection right now. */
+    private boolean isOnline() {
+        try {
+            ConnectivityManager manager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager == null) return true;
+            Network network = manager.getActiveNetwork();
+            if (network == null) return false;
+            NetworkCapabilities caps = manager.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception error) {
+            return true;
+        }
+    }
+
+    /**
+     * "Aufgabe aus Notion erledigen" on the "Zeit zurückholen" screen.
+     * Disabled with a short reason when offline, without token or without
+     * open tasks. Never credits minutes for only opening the Notion app.
+     */
+    private void addPlanButton(LinearLayout content, final Group group) {
+        List<PlanTask> open = planTasks();
+        boolean online = isOnline();
+        boolean hasToken = !prefs.getString("notionToken", "").trim().isEmpty();
+        final boolean ready = online && hasToken && !open.isEmpty();
+        Button plan = outlineButton("🗒️ Aufgabe aus Notion erledigen", Color.parseColor("#F2F2F5"));
+        plan.setTextSize(15);
+        plan.setEnabled(ready);
+        plan.setAlpha(ready ? 1f : 0.5f);
+        if (ready) plan.setOnClickListener(v -> showPlanTasksOverlay(group));
+        LinearLayout.LayoutParams planParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        planParams.topMargin = dp(10);
+        content.addView(plan, planParams);
+        if (!ready) {
+            String why = !online
+                    ? "Offline – Notion-Aufgaben brauchen Internet."
+                    : (!hasToken ? "Kein Notion-Token eingetragen." : "Keine offenen Notion-Aufgaben.");
+            TextView reason = text(why, 12, Color.parseColor("#9A9AA4"), false);
+            reason.setPadding(0, dp(6), 0, 0);
+            content.addView(reason, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    /** Lists the cached open Notion tasks; a tap writes the tick to Notion. */
+    private void showPlanTasksOverlay(final Group group) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Aufgabe aus Notion", 24, Color.WHITE, true));
+        TextView sub = text("Tippe eine Aufgabe an. Minuten gibt es erst, wenn Notion sie bestätigt.", 13,
+                Color.parseColor("#9A9AA4"), false);
+        sub.setPadding(0, dp(8), 0, dp(8));
+        content.addView(sub);
+
+        List<PlanTask> open = planTasks();
+        int shown = 0;
+        for (final PlanTask task : open) {
+            if (shown >= 8) break;
+            String label = task.text.length() > 52 ? task.text.substring(0, 51) + "…" : task.text;
+            Button item = outlineButton(label, Color.parseColor("#F2F2F5"));
+            item.setTextSize(14);
+            item.setAllCaps(false);
+            item.setOnClickListener(v -> confirmPlanTask(group, task));
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
+            itemParams.topMargin = dp(8);
+            content.addView(item, itemParams);
+            shown += 1;
+        }
+
+        TextView back = text("Zurück", 14, Color.parseColor("#B9B9C2"), false);
+        back.setPadding(0, dp(16), 0, dp(6));
+        back.setOnClickListener(v -> showAlternativeOverlay(group));
+        content.addView(back, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "alternative", group == null ? null : group.id);
+    }
+
+    /** Writes the tick to Notion off the main thread; credits only on 2xx. */
+    private void confirmPlanTask(final Group group, final PlanTask task) {
+        removeOverlay();
+        showPlanMessage("Wird gespeichert …", "Notion wird gefragt. Bitte kurz warten.", "", null);
+        final String token = prefs.getString("notionToken", "").trim();
+        new Thread(() -> {
+            String failure = null;
+            try {
+                NotionClient.tick(token, task.id, task.mode, task.doneProp, task.doneType);
+            } catch (NotionClient.Error error) {
+                failure = error.getMessage();
+            } catch (Exception error) {
+                failure = "Keine Verbindung zu Notion.";
+            }
+            final String message = failure;
+            ui(() -> {
+                if (message != null) {
+                    showPlanMessage("Nicht bestätigt", message + " Keine Minuten gutgeschrieben.",
+                            "Zurück", () -> showPlanTasksOverlay(group));
+                    return;
+                }
+                int bonus = Math.max(0, Math.min(15, prefs.getInt("planBonus", PlanCredit.BONUS_DEFAULT)));
+                int cap = Math.max(0, Math.min(60, prefs.getInt("planMaxMinutes", PlanCredit.MAX_MINUTES_PER_DAY_DEFAULT)));
+                String today = dayKey();
+                int already = 0;
+                List<String> paid = new ArrayList<>();
+                if (today.equals(prefs.getString("planPaidDay", ""))) {
+                    already = Math.max(0, prefs.getInt("planCreditToday", 0));
+                    try {
+                        JSONArray array = new JSONArray(prefs.getString("planPaidIds", "[]"));
+                        for (int index = 0; index < array.length(); index++) {
+                            String id = array.optString(index, "");
+                            if (!id.isEmpty()) paid.add(id);
+                        }
+                    } catch (Exception ignored) {
+                        paid.clear();
+                    }
+                }
+                PlanCredit.Result plan = PlanCredit.plan(task.id, paid, already, bonus, cap);
+                int give = plan.minutes;
+                int paidDebt = 0;
+                SharedPreferences.Editor editor = prefs.edit()
+                        .putString("planTasks", planTasksJsonWithout(task.id))
+                        .putString("planPaidDay", today)
+                        .putInt("planCreditToday", already + give)
+                        .putString("planPaidIds", new JSONArray(plan.paidIds).toString());
+                if (give > 0) {
+                    int debtBefore = debtLeft();
+                    editor.putInt("freeCredit", Math.max(0, prefs.getInt("freeCredit", 0)) + give);
+                    editor.apply();
+                    paidDebt = Math.max(0, debtBefore - debtLeft());
+                    recordAlternative("plan", give);
+                } else {
+                    editor.apply();
+                }
+                overlayDirty = true;
+                String headline = give > 0 ? "+" + give + " Min" : "Erledigt";
+                String line;
+                if (give > 0) {
+                    line = paidDebt > 0
+                            ? "Notion hat bestätigt · davon " + paidDebt + " Min für Schulden."
+                            : "Notion hat das Abhaken bestätigt.";
+                } else {
+                    line = "Tageslimit erreicht. Heute gibt es keine weiteren Minuten dafür.";
+                }
+                showPlanMessage(headline, line, "Weiter", () -> {
+                    removeOverlay();
+                    lastPauseAt = System.currentTimeMillis();
+                    refresh(this);
+                    if (group != null && !planTasks().isEmpty()) showAlternativeOverlay(group);
+                });
+            });
+        }, "notion-plan-tick").start();
+    }
+
+    /** One calm card for the Daily Plan result with a single button. */
+    private void showPlanMessage(String title, String line, String buttonLabel, final Runnable action) {
+        removeOverlay();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(26), dp(26), dp(26), dp(26));
+        content.addView(text("Aufgabe aus Notion", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text(title, 34, Color.WHITE, true));
+        TextView detail = text(line, 15, Color.parseColor("#DCDCE4"), false);
+        detail.setPadding(0, dp(10), 0, dp(10));
+        content.addView(detail);
+        if (buttonLabel != null && !buttonLabel.isEmpty() && action != null) {
+            Button next = button(buttonLabel, Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+            next.setTextSize(17);
+            next.setOnClickListener(v -> action.run());
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
+            params.topMargin = dp(20);
+            content.addView(next, params);
+        }
+        root.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        addOverlay(root, "alternative", lastBlockGroup == null ? null : lastBlockGroup.id);
     }
 
     /** A finished alternative credits its minutes and sends you home. */

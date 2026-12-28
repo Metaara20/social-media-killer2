@@ -8,7 +8,8 @@ import { VI_ITEMS } from "./data/vi";
 import { buildDayPlan, vocabAlternative } from "./lib/learn";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
 import { cancelWeeklySummary, scheduleWeeklySummary } from "./lib/weeklyNotify";
-import { markNotionAuto, notionAutoDue, notionConfigured, syncNotion } from "./lib/notion";
+import { markNotionAuto, notionAutoDue, notionConfigured, notionToken, syncNotion } from "./lib/notion";
+import { refreshDailyPlan } from "./lib/dailyPlan";
 import { BreathBreak } from "./components/BreathBreak";
 import { FirstPinPrompt } from "./components/FirstPin";
 import {
@@ -29,6 +30,7 @@ import {
   refreshGuard,
   resetGuardAccount,
   startGuard,
+  syncPlanToGuard,
   takeLearnAnswers,
   takeOpenTab,
 } from "./lib/guard";
@@ -198,6 +200,34 @@ export default function App() {
     markNotionAuto(today);
     void syncNotion(state, { scope: "today" });
   }, [native, today, ledgerPing, state]);
+
+  // Daily Plan: load from Notion on app start and on resume. The cache makes
+  // sure resume refreshes at most every 10 minutes. The open tasks then go
+  // to the guard for "Zeit zurückholen".
+  useEffect(() => {
+    const settings = state.settings;
+    const source = settings.notionPlan.trim();
+    if (!source || !notionToken()) return;
+    const load = (force: boolean) => {
+      void refreshDailyPlan({
+        source,
+        doneProp: settings.notionPlanDoneProp,
+        dateProp: settings.notionPlanDateProp,
+        force,
+      }).then(() => syncPlanToGuard(settings));
+    };
+    load(false);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load(false);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [state.settings.notionPlan, state.settings.notionPlanDoneProp, state.settings.notionPlanDateProp]);
+
+  // Bonus, daily cap and the on/off switch reach the guard without a refresh.
+  useEffect(() => {
+    void syncPlanToGuard(state.settings);
+  }, [state.settings.planBonus, state.settings.planMaxMinutes, state.settings.planWay, state.settings.notionPlan]);
 
   // A tap on the study reminder lands on the learning view.
   useEffect(() => {

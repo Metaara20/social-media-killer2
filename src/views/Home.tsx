@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AccountCard } from "../components/AccountCard";
 import { ReadyCheck } from "../components/ReadyCheck";
+import { DailyPlanCard } from "../components/DailyPlanCard";
 import { PartyCard } from "../components/Party";
 import { accountView } from "../lib/accountView";
 import { balanceOf, dayKey, debtOf, noteStreak, recordBorrowed, todayOf, useApp } from "../lib/store";
@@ -234,6 +235,7 @@ export function HomeView({
     <div className="view home-view">
       <ReadyCheck />
       <AccountCard view={view} />
+      <DailyPlanCard />
 
       <div className="home-actions">
         <button

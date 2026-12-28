@@ -306,6 +306,24 @@ public class GuardPlugin extends Plugin {
         call.resolve();
     }
 
+    /** The cached Daily Plan and its credit settings for "Zeit zurückholen". */
+    @PluginMethod
+    public void planConfig(PluginCall call) {
+        String token = call.getString("token", "");
+        String tasks = call.getString("tasks", "[]");
+        Integer bonus = call.getInt("bonus");
+        Integer maxMinutes = call.getInt("maxMinutes");
+        Boolean way = call.getBoolean("way");
+        GuardService.savePlanConfig(
+                getContext(),
+                token == null ? "" : token,
+                tasks == null ? "[]" : tasks,
+                bonus == null ? 3 : bonus,
+                maxMinutes == null ? 15 : maxMinutes,
+                way == null || way);
+        call.resolve();
+    }
+
     /* ------------------------------------------------------------ google */
 
     /** What the app may show: is a client ID set, is an account connected. */

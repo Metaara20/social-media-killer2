@@ -88,6 +88,12 @@ export const DEFAULT_SETTINGS: Settings = {
   manualMaxMinutes: MANUAL_MAX_DEFAULT,
   weeklySummary: true,
   weeklySummaryHour: 19,
+  notionPlan: "",
+  notionPlanDoneProp: "Erledigt",
+  notionPlanDateProp: "",
+  planBonus: 3,
+  planMaxMinutes: 15,
+  planWay: true,
   groups: [
     {
       id: "social",
@@ -373,6 +379,21 @@ export function parseState(raw: string | null): AppState {
         ),
         weeklySummary: settings.weeklySummary !== false,
         weeklySummaryHour: clampNum((settings as { weeklySummaryHour?: unknown }).weeklySummaryHour, 19, 0, 23),
+        notionPlan:
+          typeof (settings as { notionPlan?: unknown }).notionPlan === "string"
+            ? (settings as { notionPlan: string }).notionPlan.slice(0, 500)
+            : "",
+        notionPlanDoneProp:
+          typeof (settings as { notionPlanDoneProp?: unknown }).notionPlanDoneProp === "string"
+            ? (settings as { notionPlanDoneProp: string }).notionPlanDoneProp.slice(0, 80)
+            : "Erledigt",
+        notionPlanDateProp:
+          typeof (settings as { notionPlanDateProp?: unknown }).notionPlanDateProp === "string"
+            ? (settings as { notionPlanDateProp: string }).notionPlanDateProp.slice(0, 80)
+            : "",
+        planBonus: clampNum((settings as { planBonus?: unknown }).planBonus, 3, 0, 15),
+        planMaxMinutes: clampNum((settings as { planMaxMinutes?: unknown }).planMaxMinutes, 15, 0, 60),
+        planWay: (settings as { planWay?: unknown }).planWay !== false,
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -653,6 +674,12 @@ export interface SettingsPatch {
   manualMaxMinutes?: number;
   weeklySummary?: boolean;
   weeklySummaryHour?: number;
+  notionPlan?: string;
+  notionPlanDoneProp?: string;
+  notionPlanDateProp?: string;
+  planBonus?: number;
+  planMaxMinutes?: number;
+  planWay?: boolean;
   jokerEnabled?: boolean;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];

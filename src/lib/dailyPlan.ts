@@ -1,0 +1,533 @@
+/**
+ * Daily Plan: reads a Notion page or a Notion task database with the token
+ * that already lives on this device, caches the result locally and writes a
+ * tick back to Notion. Pure parsing, request building, caching and ticking
+ * are separated so they can be tested with a fake request.
+ *
+ * The cache holds only text and ids — never the token. The home card works
+ * offline from the cache and shows the time of the last update.
+ */
+import { dayKey } from "./store";
+import {
+  cleanNotionToken,
+  notionError,
+  notionRequest,
+  notionToken,
+  type NotionReply,
+  type NotionRequest,
+} from "./notionHttp";
+
+export const PLAN_CACHE_KEY = "smk.notion.plan.cache.v1";
+export const PLAN_MAX_AGE_MS = 10 * 60 * 1000;
+const PLAN_EVENT = "smk-plan-updated";
+
+export type PlanMode = "page" | "database";
+export type PlanItemKind = "heading" | "paragraph" | "todo" | "task";
+
+export interface PlanItem {
+  /** Block id (page to-dos) or page id (database tasks). */
+  id: string;
+  kind: PlanItemKind;
+  text: string;
+  checked: boolean;
+  /** Database mode only: the property that stores "done". */
+  doneProp?: string;
+  doneType?: "checkbox" | "status";
+  /** Database mode only: YYYY-MM-DD of the row's date, empty when none. */
+  date?: string;
+}
+
+export interface PlanCache {
+  source: string;
+  mode: PlanMode;
+  fetchedAt: number;
+  /** Local day of the fetch. */
+  day: string;
+  items: PlanItem[];
+}
+
+export interface PlanSource {
+  mode: PlanMode | "unknown";
+  id: string;
+}
+
+export interface PlanDbProps {
+  /** Name of the checkbox or status property; empty = look it up. */
+  doneProp?: string;
+  /** Name of the date property; empty = look it up. */
+  dateProp?: string;
+  today?: string;
+}
+
+/** A failed Notion call with a calm message. */
+export class PlanFailure extends Error {
+  status: number;
+  data: Record<string, unknown> | null;
+
+  constructor(message: string, status = 0, data: Record<string, unknown> | null = null) {
+    super(message);
+    this.name = "PlanFailure";
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export function planErrorLine(error: unknown): string {
+  if (error instanceof PlanFailure) return error.message;
+  return "Keine Verbindung zu Notion. Prüfe das Internet.";
+}
+
+/* ------------------------------------------------------------ source */
+
+/** Canonical 32-hex Notion id from a raw id, a UUID or a URL slug. */
+export function canonicalId(raw: string): string {
+  const text = `${raw ?? ""}`.trim();
+  if (!text) return "";
+  const dashed = text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? [];
+  const plain = text.match(/[0-9a-f]{32}/gi) ?? [];
+  const all = [...dashed.map((id) => id.replace(/-/g, "")), ...plain].map((id) => id.toLowerCase());
+  return all.length > 0 ? all[all.length - 1] : "";
+}
+
+/**
+ * Reads a pasted Notion page URL, database URL or plain id.
+ * A URL with `?v=` is a database view; a URL with `?p=` is a page; a plain
+ * id is probed against Notion when loading (`mode: "unknown"`).
+ */
+export function parseNotionSource(raw: string): PlanSource | null {
+  const text = `${raw ?? ""}`.trim();
+  if (!text) return null;
+  let url: URL | null = null;
+  try {
+    url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    url = null;
+  }
+  if (url && /(^|\.)notion\.(so|site)$/i.test(url.hostname)) {
+    const view = url.searchParams.get("v");
+    const pageParam = url.searchParams.get("p");
+    const pathId = canonicalId(url.pathname);
+    if (view && pathId) return { mode: "database", id: pathId };
+    if (pageParam && canonicalId(pageParam)) return { mode: "page", id: canonicalId(pageParam) };
+    if (pathId) return { mode: "unknown", id: pathId };
+    return null;
+  }
+  const id = canonicalId(text);
+  return id ? { mode: "unknown", id } : null;
+}
+
+/* ------------------------------------------------------------- blocks */
+
+function plainText(value: unknown): string {
+  if (!Array.isArray(value)) return "";
+  return value
+    .map((part) => {
+      const item = part as { plain_text?: string; text?: { content?: string } } | null;
+      return `${item?.plain_text ?? item?.text?.content ?? ""}`;
+    })
+    .join("")
+    .trim();
+}
+
+/**
+ * Turns page blocks into visible items: headings, paragraphs and to-dos.
+ * Other blocks (images, dividers, ...) are skipped.
+ */
+export function parseBlocks(blocks: unknown[]): PlanItem[] {
+  const items: PlanItem[] = [];
+  for (const raw of Array.isArray(blocks) ? blocks : []) {
+    const block = raw as { id?: string; type?: string; [key: string]: unknown } | null;
+    if (!block || typeof block !== "object" || typeof block.id !== "string" || !block.id) continue;
+    const type = `${block.type ?? ""}`;
+    const data = (block[type] ?? {}) as { rich_text?: unknown; checked?: unknown };
+    const text = plainText(data.rich_text);
+    if (type === "heading_1" || type === "heading_2" || type === "heading_3") {
+      if (text) items.push({ id: block.id, kind: "heading", text, checked: false });
+    } else if (type === "paragraph") {
+      if (text) items.push({ id: block.id, kind: "paragraph", text, checked: false });
+    } else if (type === "to_do") {
+      items.push({
+        id: block.id,
+        kind: "todo",
+        text: text || "(Aufgabe ohne Text)",
+        checked: data.checked === true,
+      });
+    }
+  }
+  return items;
+}
+
+/** Reads all blocks of a page, following `has_more` / `next_cursor`. */
+export async function fetchPageItems(pageId: string, request: NotionRequest): Promise<PlanItem[]> {
+  const items: PlanItem[] = [];
+  let cursor = "";
+  for (let page = 0; page < 50; page += 1) {
+    const query = `page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const res = await request("GET", `/blocks/${pageId}/children?${query}`);
+    if (res.status < 200 || res.status >= 300) {
+      throw new PlanFailure(notionError(res.status, res.data), res.status, res.data);
+    }
+    items.push(...parseBlocks(Array.isArray(res.data?.results) ? res.data.results : []));
+    const next = typeof res.data?.next_cursor === "string" ? res.data.next_cursor : "";
+    if (res.data?.has_more === true && next) cursor = next;
+    else break;
+  }
+  return items;
+}
+
+/* ----------------------------------------------------------- database */
+
+type PropertyDef = { type?: string; [key: string]: unknown };
+
+function isDoneStatus(value: unknown): boolean {
+  const name = `${(value as { name?: string } | null)?.name ?? ""}`.trim().toLowerCase();
+  return ["done", "fertig", "erledigt", "complete", "completed", "abgeschlossen"].includes(name);
+}
+
+export interface DatabaseSchema {
+  titleProp: string;
+  doneProp: string;
+  doneType: "checkbox" | "status";
+  dateProp: string;
+}
+
+/** Finds the title, the done (checkbox/status) and the date property. */
+export function databaseSchema(properties: Record<string, PropertyDef>, wanted: PlanDbProps = {}): DatabaseSchema {
+  const names = Object.keys(properties ?? {});
+  const titleProp = names.find((name) => properties[name]?.type === "title") ?? "Name";
+  const wantedDone = `${wanted.doneProp ?? ""}`.trim();
+  let doneProp = "";
+  let doneType: "checkbox" | "status" = "checkbox";
+  if (wantedDone) {
+    const type = `${properties[wantedDone]?.type ?? ""}`;
+    if (properties[wantedDone] && (type === "checkbox" || type === "status")) {
+      doneProp = wantedDone;
+      doneType = type;
+    } else {
+      throw new PlanFailure(`Die Spalte „${wantedDone}“ gibt es nicht als Checkbox oder Status.`);
+    }
+  } else {
+    const candidates = names.filter((name) => {
+      const type = properties[name]?.type;
+      return type === "checkbox" || type === "status";
+    });
+    doneProp = candidates.find((name) => /^(erledigt|done|fertig|completed?)$/i.test(name)) ?? candidates[0] ?? "";
+    if (!doneProp) throw new PlanFailure("Keine Erledigt-Spalte (Checkbox oder Status) in der Datenbank.");
+    doneType = properties[doneProp]?.type === "status" ? "status" : "checkbox";
+  }
+  const wantedDate = `${wanted.dateProp ?? ""}`.trim();
+  let dateProp = "";
+  if (wantedDate) {
+    if (properties[wantedDate]?.type === "date") dateProp = wantedDate;
+    else throw new PlanFailure(`Die Spalte „${wantedDate}“ gibt es nicht als Datum.`);
+  } else {
+    dateProp = names.find((name) => properties[name]?.type === "date") ?? "";
+  }
+  return { titleProp, doneProp, doneType, dateProp };
+}
+
+/** Reads the database schema (GET /databases/{id}). */
+export async function fetchDatabaseSchema(
+  databaseId: string,
+  wanted: PlanDbProps,
+  request: NotionRequest,
+): Promise<DatabaseSchema> {
+  const res = await request("GET", `/databases/${databaseId}`);
+  if (res.status < 200 || res.status >= 300) {
+    throw new PlanFailure(notionError(res.status, res.data), res.status, res.data);
+  }
+  const properties = (res.data?.properties ?? {}) as Record<string, PropertyDef>;
+  return databaseSchema(properties, wanted);
+}
+
+/** The query body for today's tasks: date equals today or empty. */
+export function taskQueryBody(schema: DatabaseSchema, today: string, cursor?: string): Record<string, unknown> {
+  const body: Record<string, unknown> = { page_size: 100 };
+  if (schema.dateProp) {
+    body.filter = {
+      or: [
+        { property: schema.dateProp, date: { equals: today } },
+        { property: schema.dateProp, date: { is_empty: true } },
+      ],
+    };
+  }
+  if (cursor) body.start_cursor = cursor;
+  return body;
+}
+
+/** Turns database rows into task items, open today first. */
+export function parseTaskPages(rows: unknown[], schema: DatabaseSchema, today: string): PlanItem[] {
+  const tasks: PlanItem[] = [];
+  for (const raw of Array.isArray(rows) ? rows : []) {
+    const page = raw as { id?: string; properties?: Record<string, PropertyDef> } | null;
+    if (!page || typeof page !== "object" || typeof page.id !== "string" || !page.id) continue;
+    const props = page.properties ?? {};
+    const text = plainText(props[schema.titleProp]?.title) || "(Aufgabe ohne Text)";
+    const doneValue = props[schema.doneProp];
+    const checked = schema.doneType === "status" ? isDoneStatus(doneValue?.status) : doneValue?.checkbox === true;
+    const dateStart = `${((props[schema.dateProp]?.date as { start?: string } | undefined)?.start ?? "")}`.slice(0, 10);
+    tasks.push({
+      id: page.id,
+      kind: "task",
+      text,
+      checked,
+      doneProp: schema.doneProp,
+      doneType: schema.doneType,
+      date: dateStart,
+    });
+  }
+  const rank = (task: PlanItem): number => {
+    if (task.date === today && !task.checked) return 0;
+    if (!task.date && !task.checked) return 1;
+    if (!task.checked) return 2;
+    return 3;
+  };
+  return tasks.map((task, index) => ({ task, index })).sort((a, b) => rank(a.task) - rank(b.task) || a.index - b.index).map((entry) => entry.task);
+}
+
+/** Queries a task database for today's tasks, following pagination. */
+export async function fetchDatabaseTasks(
+  databaseId: string,
+  wanted: PlanDbProps,
+  request: NotionRequest,
+): Promise<PlanItem[]> {
+  const today = `${wanted.today ?? ""}` || dayKey();
+  const schema = await fetchDatabaseSchema(databaseId, wanted, request);
+  const rows: unknown[] = [];
+  let cursor = "";
+  for (let page = 0; page < 50; page += 1) {
+    const res = await request(
+      "POST",
+      `/databases/${databaseId}/query`,
+      taskQueryBody(schema, today, cursor),
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new PlanFailure(notionError(res.status, res.data), res.status, res.data);
+    }
+    rows.push(...(Array.isArray(res.data?.results) ? res.data.results : []));
+    const next = typeof res.data?.next_cursor === "string" ? res.data.next_cursor : "";
+    if (res.data?.has_more === true && next) cursor = next;
+    else break;
+  }
+  return parseTaskPages(rows, schema, today);
+}
+
+/* --------------------------------------------------------------- tick */
+
+export interface TickResult {
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Writes a tick to Notion. `ok: true` only when Notion answered 2xx; any
+ * failure is reported and never counts as done.
+ */
+export async function tickPlanItem(
+  token: string,
+  item: PlanItem,
+  request?: NotionRequest,
+): Promise<TickResult> {
+  if (!item || !item.id) return { ok: false, error: "Aufgabe ohne ID." };
+  if (item.checked) return { ok: true };
+  if (item.kind !== "todo" && item.kind !== "task") {
+    return { ok: false, error: "Dieser Eintrag lässt sich nicht abhaken." };
+  }
+  const clean = cleanNotionToken(token);
+  if (!clean) return { ok: false, error: "Kein Notion-Token eingetragen." };
+  const req = request ?? notionRequest(clean);
+  try {
+    let res: NotionReply;
+    if (item.kind === "todo") {
+      res = await req("PATCH", `/blocks/${item.id}`, { to_do: { checked: true } });
+    } else {
+      const prop = item.doneProp || "Erledigt";
+      const value = item.doneType === "status" ? { status: { name: "Done" } } : { checkbox: true };
+      res = await req("PATCH", `/pages/${item.id}`, { properties: { [prop]: value } });
+    }
+    if (res.status < 200 || res.status >= 300) {
+      return { ok: false, error: notionError(res.status, res.data) };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Keine Verbindung zu Notion. Prüfe das Internet." };
+  }
+}
+
+/* -------------------------------------------------------------- cache */
+
+function sanitizeItem(raw: unknown): PlanItem | null {
+  const item = raw as Partial<PlanItem> | null;
+  if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id) return null;
+  const kinds: PlanItemKind[] = ["heading", "paragraph", "todo", "task"];
+  const kind = kinds.includes(item.kind as PlanItemKind) ? (item.kind as PlanItemKind) : null;
+  if (!kind) return null;
+  return {
+    id: item.id,
+    kind,
+    text: `${item.text ?? ""}`.slice(0, 2000),
+    checked: item.checked === true,
+    doneProp: typeof item.doneProp === "string" ? item.doneProp : undefined,
+    doneType: item.doneType === "status" ? "status" : item.doneType === "checkbox" ? "checkbox" : undefined,
+    date: typeof item.date === "string" ? item.date : undefined,
+  };
+}
+
+export function readPlanCache(): PlanCache | null {
+  try {
+    const raw = localStorage.getItem(PLAN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlanCache> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (typeof parsed.source !== "string" || typeof parsed.fetchedAt !== "number") return null;
+    if (!Number.isFinite(parsed.fetchedAt)) return null;
+    const items = Array.isArray(parsed.items)
+      ? parsed.items.map(sanitizeItem).filter((item): item is PlanItem => item !== null)
+      : [];
+    return {
+      source: parsed.source,
+      mode: parsed.mode === "database" ? "database" : "page",
+      fetchedAt: parsed.fetchedAt,
+      day: typeof parsed.day === "string" && parsed.day ? parsed.day : dayKey(new Date(parsed.fetchedAt)),
+      items,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function notifyPlanChanged(): void {
+  try {
+    window.dispatchEvent(new Event(PLAN_EVENT));
+  } catch {
+    // no window (tests): nothing to notify
+  }
+}
+
+export function onPlanChanged(listener: () => void): () => void {
+  window.addEventListener(PLAN_EVENT, listener);
+  return () => window.removeEventListener(PLAN_EVENT, listener);
+}
+
+export function writePlanCache(cache: PlanCache): void {
+  try {
+    localStorage.setItem(PLAN_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // private mode: the card works for this view only
+  }
+  notifyPlanChanged();
+}
+
+export function clearPlanCache(): void {
+  try {
+    localStorage.removeItem(PLAN_CACHE_KEY);
+  } catch {
+    // nothing stored
+  }
+  notifyPlanChanged();
+}
+
+/** True while the last fetch is younger than the refresh window (10 min). */
+export function planCacheFresh(cache: PlanCache | null, now: number = Date.now(), maxAgeMs: number = PLAN_MAX_AGE_MS): boolean {
+  if (!cache) return false;
+  const age = now - cache.fetchedAt;
+  return age >= 0 && age < maxAgeMs;
+}
+
+/** Marks an item checked in the local cache (call only after Notion confirmed). */
+export function markPlanItemChecked(id: string): PlanCache | null {
+  const cache = readPlanCache();
+  if (!cache) return null;
+  const next: PlanCache = {
+    ...cache,
+    items: cache.items.map((item) => (item.id === id ? { ...item, checked: true } : item)),
+  };
+  writePlanCache(next);
+  return next;
+}
+
+/* ------------------------------------------------------------ loading */
+
+export interface PlanRefreshOptions {
+  token?: string;
+  source?: string;
+  doneProp?: string;
+  dateProp?: string;
+  today?: string;
+  now?: number;
+  request?: NotionRequest;
+  force?: boolean;
+}
+
+export interface PlanRefreshResult {
+  ok: boolean;
+  cache: PlanCache | null;
+  error?: string;
+}
+
+/**
+ * Loads the Daily Plan from Notion and stores it in the cache. Without
+ * `force`, a fresh cache for the same source is reused (at most every 10
+ * minutes on resume). On failure the old cache stays and one calm line is
+ * returned; nothing blocks the app.
+ */
+export async function refreshDailyPlan(options: PlanRefreshOptions = {}): Promise<PlanRefreshResult> {
+  const token = cleanNotionToken(options.token ?? notionToken());
+  const existing = readPlanCache();
+  if (!token) return { ok: false, cache: existing, error: "Kein Notion-Token eingetragen." };
+  const source = `${options.source ?? ""}`.trim();
+  if (!source) return { ok: false, cache: existing, error: "Kein Daily Plan eingetragen." };
+  if (!options.force && existing && existing.source === source && planCacheFresh(existing, options.now)) {
+    return { ok: true, cache: existing };
+  }
+  const parsed = parseNotionSource(source);
+  if (!parsed) {
+    return { ok: false, cache: existing, error: "Link oder ID nicht erkannt. Kopiere den Notion-Link oder die 32-stellige ID." };
+  }
+  const request = options.request ?? notionRequest(token);
+  const today = options.today ?? dayKey();
+  const now = options.now ?? Date.now();
+  try {
+    let mode: PlanMode;
+    if (parsed.mode === "unknown") {
+      const probe = await request("GET", `/databases/${parsed.id}`);
+      mode = probe.status >= 200 && probe.status < 300 ? "database" : "page";
+    } else {
+      mode = parsed.mode;
+    }
+    const items =
+      mode === "database"
+        ? await fetchDatabaseTasks(parsed.id, { doneProp: options.doneProp, dateProp: options.dateProp, today }, request)
+        : await fetchPageItems(parsed.id, request);
+    const cache: PlanCache = { source, mode, fetchedAt: now, day: today, items };
+    writePlanCache(cache);
+    return { ok: true, cache };
+  } catch (error) {
+    return { ok: false, cache: existing, error: planErrorLine(error) };
+  }
+}
+
+/** Today's open to-dos and tasks from the cached plan (open first, done out). */
+export function openPlanItems(items: PlanItem[]): PlanItem[] {
+  return (items ?? []).filter((item) => (item.kind === "todo" || item.kind === "task") && !item.checked);
+}
+
+/** Open tasks as the guard needs them for "Zeit zurückholen" (max 20). */
+export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): {
+  id: string;
+  text: string;
+  mode: "block" | "page";
+  doneProp: string;
+  doneType: "checkbox" | "status";
+}[] {
+  if (!cache) return [];
+  return openPlanItems(cache.items)
+    .slice(0, 20)
+    .map((item) => ({
+      id: item.id,
+      text: item.text.slice(0, 120),
+      mode: item.kind === "task" ? "page" : "block",
+      doneProp: item.doneProp ?? "",
+      doneType: item.doneType ?? "checkbox",
+    }));
+}

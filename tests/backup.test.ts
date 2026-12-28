@@ -46,6 +46,28 @@ describe("backup file", () => {
     expect(text).not.toContain("garantie");
   });
 
+  test("the Daily Plan setting is in the backup, the Notion token never is", () => {
+    const state = sample();
+    state.settings.notionPlan = "https://www.notion.so/ws/Plan-42f4102de7f4816b8423d155a67bdac9";
+    state.settings.notionPlanDoneProp = "Erledigt";
+    state.settings.planBonus = 4;
+    state.settings.planMaxMinutes = 20;
+    state.settings.planWay = false;
+    const text = makeBackup(state);
+    expect(text).toContain("notionPlan");
+    expect(text).not.toContain("ntn_");
+    expect(text).not.toContain("secret_");
+    expect(text.toLowerCase()).not.toContain("notiontoken");
+    const result = readBackup(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.state.settings.notionPlan).toContain("42f4102de7f4816b8423d155a67bdac9");
+    expect(result.state.settings.notionPlanDoneProp).toBe("Erledigt");
+    expect(result.state.settings.planBonus).toBe(4);
+    expect(result.state.settings.planMaxMinutes).toBe(20);
+    expect(result.state.settings.planWay).toBe(false);
+  });
+
   test("a backup that contains a token is rejected", () => {
     const inSettings = JSON.parse(makeBackup(sample()));
     inSettings.state.settings.accessToken = "ya29.secret";
@@ -77,6 +99,12 @@ describe("backup file", () => {
     expect(result.state.settings.manualPresets.length).toBe(5);
     expect(result.state.settings.manualMaxMinutes).toBe(30);
     expect(result.state.settings.weeklySummary).toBe(true);
+    expect(result.state.settings.notionPlan).toBe("");
+    expect(result.state.settings.notionPlanDoneProp).toBe("Erledigt");
+    expect(result.state.settings.notionPlanDateProp).toBe("");
+    expect(result.state.settings.planBonus).toBe(3);
+    expect(result.state.settings.planMaxMinutes).toBe(15);
+    expect(result.state.settings.planWay).toBe(true);
   });
 
   test("wrong files are refused with one calm line", () => {

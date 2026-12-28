@@ -21,6 +21,7 @@ import {
   syncNotion,
   testNotionConnection,
 } from "../lib/notion";
+import { clearPlanCache, openPlanItems, readPlanCache, refreshDailyPlan } from "../lib/dailyPlan";
 import { ACTIVITIES, type ActivityId, type AppState, type PushupDepth } from "../lib/types";
 import { toggleWay } from "../lib/gateWays";
 import {
@@ -255,6 +256,11 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [notionSaved, setNotionSaved] = useState(() => notionConfigured());
   const [notionBusy, setNotionBusy] = useState(false);
   const [notionNote, setNotionNote] = useState("");
+  const [planSource, setPlanSource] = useState(() => state.settings.notionPlan);
+  const [planDone, setPlanDone] = useState(() => state.settings.notionPlanDoneProp);
+  const [planDate, setPlanDate] = useState(() => state.settings.notionPlanDateProp);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planNote, setPlanNote] = useState("");
   const { settings } = state;
   const native = isNativeApp();
   const apkUrl = native ? APK_FALLBACK : new URL("social-media-killer.apk", document.baseURI).href;
@@ -326,6 +332,35 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     setNotionValue("");
     setNotionSaved(false);
     setNotionNote("Token gelöscht.");
+  };
+
+  const savePlan = () => {
+    const nextSource = planSource.trim();
+    const nextDone = planDone.trim() || "Erledigt";
+    const nextDate = planDate.trim();
+    updateSettings({ notionPlan: nextSource, notionPlanDoneProp: nextDone, notionPlanDateProp: nextDate });
+    if (!nextSource) {
+      clearPlanCache();
+      setPlanNote("Daily Plan entfernt.");
+      return;
+    }
+    setPlanBusy(true);
+    setPlanNote("Daily Plan wird geladen …");
+    void refreshDailyPlan({ source: nextSource, doneProp: nextDone, dateProp: nextDate, force: true })
+      .then((result) => {
+        if (result.ok) {
+          const open = openPlanItems(result.cache?.items ?? []).length;
+          setPlanNote(`${open} offene Aufgaben geladen.`);
+        } else {
+          setPlanNote(result.error ?? "Keine Verbindung.");
+        }
+      })
+      .finally(() => setPlanBusy(false));
+  };
+
+  const dropPlanCache = () => {
+    clearPlanCache();
+    setPlanNote("Lokaler Plan-Cache gelöscht.");
   };
 
   const runGoogleDiagnose = () => {
@@ -1544,11 +1579,102 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               <section className="card">
                 <span className="label">Spalten</span>
                 <p className="note">
-                  Titel (Tag), Datum, Genutzt, Verdient, Geborgt, Manuell, Vietnamesisch richtig und Notiz.
+                  Die App schreibt in die vorhandenen Spalten: Tag, Datum, Social-Media-Zeit (Min), Limit (Min), Unter
+                  Limit, Verdient (Min), Geborgt (Min), Schulden (Min), Liegestütze, Kniebeugen, Klimmzüge, Geöffnet,
+                  Doch nicht, Party (Min), Späteste Uhrzeit, Serie (Tage) und Notiz.
                 </p>
                 <p className="tiny">
-                  „Notiz“ hält den letzten „Warum?“-Grund des Tages. „Vietnamesisch richtig“ zählt die richtigen
-                  Antworten im Kurs. Die Einrichtung steht in docs/notion-sync.md.
+                  Neue Spalten legt die App nur an, wenn „Manuell (Min)“ oder „Vietnamesisch richtig“ fehlen. Andere
+                  Spalten wie „Genutzt“ werden nie doppelt angelegt. „Notiz“ hält den letzten „Warum?“-Grund des Tages.
+                  Die Einrichtung steht in docs/notion-sync.md.
+                </p>
+              </section>
+
+              <section className="card">
+                <span className="label">Daily Plan</span>
+                <p className="note">
+                  Link zu einer Notion-Seite oder Aufgaben-Datenbank einfügen. Die App liest sie mit demselben Token,
+                  zeigt die offenen Punkte auf dem Startbildschirm unter „Heute“ und kann sie hier abhaken.
+                </p>
+                <input
+                  className="reason-input"
+                  type="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={planSource}
+                  placeholder="Notion-Link oder 32-stellige ID"
+                  aria-label="Daily Plan Link oder ID"
+                  onChange={(event) => setPlanSource(event.target.value)}
+                />
+                <p className="tiny">
+                  Datenbank-Aufgaben: Name der Erledigt-Spalte (Checkbox oder Status) und der Datum-Spalte. Leer lassen
+                  heißt: automatisch aus dem Schema suchen.
+                </p>
+                <input
+                  className="reason-input"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={planDone}
+                  placeholder="Erledigt-Spalte, z. B. Erledigt"
+                  aria-label="Erledigt-Spalte"
+                  onChange={(event) => setPlanDone(event.target.value)}
+                />
+                <input
+                  className="reason-input"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={planDate}
+                  placeholder="Datum-Spalte, z. B. Datum (leer = automatisch)"
+                  aria-label="Datum-Spalte"
+                  onChange={(event) => setPlanDate(event.target.value)}
+                />
+                <div className="row-gap">
+                  <button className="btn primary" disabled={planBusy} onClick={savePlan}>
+                    {planBusy ? "Plan wird geladen …" : "Plan speichern & laden"}
+                  </button>
+                  <button className="btn ghost" onClick={dropPlanCache}>
+                    Plan-Cache leeren
+                  </button>
+                </div>
+                {planNote && <p className="tiny">{planNote}</p>}
+                <p className="tiny">
+                  Der Plan-Link wird in der Sicherung gespeichert, der Notion-Token nie. Zwischengespeichert:
+                  {" "}
+                  {(() => {
+                    const cache = readPlanCache();
+                    if (!cache) return "noch nichts";
+                    return `${cache.items.length} Punkte, Stand ${new Date(cache.fetchedAt).toLocaleString()}`;
+                  })()}
+                </p>
+
+                <Toggle
+                  label="Aufgabe aus Notion unter „Zeit zurückholen“ anbieten"
+                  checked={settings.planWay}
+                  onChange={(planWay) => updateSettings({ planWay })}
+                />
+                <Range
+                  label="Minuten pro bestätigter Aufgabe"
+                  value={settings.planBonus}
+                  min={0}
+                  max={10}
+                  step={1}
+                  suffix="Min"
+                  onChange={(planBonus) => updateSettings({ planBonus })}
+                />
+                <Range
+                  label="Tageslimit für Notion-Aufgaben"
+                  value={settings.planMaxMinutes}
+                  min={0}
+                  max={60}
+                  step={1}
+                  suffix="Min"
+                  onChange={(planMaxMinutes) => updateSettings({ planMaxMinutes })}
+                />
+                <p className="tiny">
+                  Jede Aufgabe zahlt nur einmal am Tag. Gutschrift gibt es nur, wenn Notion das Abhaken bestätigt.
+                  Offline ist der Knopf grau mit kurzem Grund.
                 </p>
               </section>
             </>

@@ -1,6 +1,8 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { KNOWN_APPS, type GuardApp } from "./apps";
 import type { MailFilter, Settings } from "./types";
+import { notionToken } from "./notionHttp";
+import { planTasksForGuard } from "./dailyPlan";
 
 export interface GuardStatus {
   native: boolean;
@@ -202,6 +204,13 @@ interface GuardApi {
     wayVocab: boolean;
     wayMail: boolean;
     jokerEnabled: boolean;
+  }): Promise<void>;
+  planConfig(options: {
+    token: string;
+    tasks: string;
+    bonus: number;
+    maxMinutes: number;
+    way: boolean;
   }): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -494,6 +503,25 @@ export async function configureGuard(
     wayVocab: settings.gateWays.vocab,
     wayMail: settings.gateWays.mail,
     jokerEnabled: settings.jokerEnabled,
+  }).catch(() => undefined);
+}
+
+/**
+ * Hands the guard the cached Daily Plan: open tasks, the Notion token (stored
+ * on the device only, never logged) and the credit settings. The guard shows
+ * "Aufgabe aus Notion erledigen" under "Zeit zurückholen" and pays only
+ * after Notion confirmed the tick.
+ */
+export async function syncPlanToGuard(
+  settings: Pick<Settings, "planBonus" | "planMaxMinutes" | "planWay">,
+): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.planConfig({
+    token: notionToken(),
+    tasks: JSON.stringify(planTasksForGuard()),
+    bonus: Math.max(0, Math.min(15, Math.round(settings.planBonus))),
+    maxMinutes: Math.max(0, Math.min(60, Math.round(settings.planMaxMinutes))),
+    way: settings.planWay !== false,
   }).catch(() => undefined);
 }
 

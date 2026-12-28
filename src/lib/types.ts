@@ -196,6 +196,18 @@ export interface Settings {
   weeklySummary: boolean;
   /** Hour of the Sunday summary (0–23), default 19:00. */
   weeklySummaryHour: number;
+  /** Notion Daily Plan: page URL, database URL or id. Empty = off. Never the token. */
+  notionPlan: string;
+  /** Database mode: the checkbox or status property that means done. */
+  notionPlanDoneProp: string;
+  /** Database mode: the date property; empty = look it up in the schema. */
+  notionPlanDateProp: string;
+  /** Minutes credited for one confirmed Notion task at the lock screen. */
+  planBonus: number;
+  /** Daily cap for Notion task minutes. */
+  planMaxMinutes: number;
+  /** Offer "Aufgabe aus Notion erledigen" under "Zeit zurückholen". */
+  planWay: boolean;
 }
 
 /** One Vietnamese item in the Leitner system. */

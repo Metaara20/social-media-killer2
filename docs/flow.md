@@ -77,7 +77,22 @@ Knopf „Weiter zur App“. Die Frage lässt sich in den Einstellungen abschalte
 
 Das Tor ist der Durchgang, keine Gutschrift. Minuten gibt es nur im
 Bildschirm „Zeit zurückholen“: Vietnamesisch, Mathe-Runde, Mails, Training
-und Borgen.
+und Borgen. Dazu kommt optional die **Aufgabe aus Notion erledigen**
+(einstellbar unter „Daily Plan“):
+
+- Sie zeigt die offenen Aufgaben aus dem zwischengespeicherten Daily Plan.
+- Ein Tipp schreibt das Abhaken nach Notion. Minuten gibt es nur, wenn
+  Notion die Änderung bestätigt (HTTP 2xx).
+- Pro Aufgabe gibt es die Gutschrift (`planBonus`, Standard 3) nur einmal
+  am Tag, höchstens `planMaxMinutes` (Standard 15) am Tag.
+- Offline ist der Knopf grau und sagt kurz warum: „Offline – Notion-Aufgaben
+  brauchen Internet.“
+- Nur das Öffnen der Notion-App gibt keine Minuten mehr. Der alte Weg
+  `openNotion()` ist entfernt; es gibt keine Gutschrift ohne bestätigten
+  Schreibvorgang.
+
+Mails und Notion-Aufgaben zahlen über die Regeln in `MailCredit` und
+`PlanCredit` (geprüft in `MailCreditTest` und `PlanCreditTest`).
 
 ## Bildschirm aus
 
