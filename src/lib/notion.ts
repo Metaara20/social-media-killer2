@@ -1,112 +1,77 @@
 /**
  * Notion sync: one page per day in a fixed database.
  *
- * The token is typed into the app and stays in this device's local storage.
- * It is never logged, never part of the app state and never written into a
- * backup. Requests go through CapacitorHttp on the phone (no CORS) and through
- * fetch in the browser preview.
+ * The day log maps to the column names of the existing database (Tag, Datum,
+ * "Social-Media-Zeit (Min)", "Verdient (Min)", ...). Only the two genuinely
+ * new columns "Manuell (Min)" and "Vietnamesisch richtig" are created when
+ * they are missing; no near-duplicates like "Genutzt" are added.
  *
- * `buildDayRow`, `schemaPlan` and `lastNoteOf` are pure and tested.
+ * The token helpers and the HTTP transport live in `notionHttp.ts` and are
+ * re-exported here so existing callers keep working.
  */
-import { Capacitor, CapacitorHttp } from "@capacitor/core";
 import type { AppState } from "./types";
 import { dayKey } from "./store";
 import { guardReasons, guardStats, isNativeApp, type GuardReason } from "./guard";
 import { manualMinutes } from "./manual";
+import { cleanNotionToken, notionError, notionRequest, notionToken, type NotionRequest } from "./notionHttp";
+
+export {
+  NOTION_API,
+  NOTION_VERSION,
+  cleanNotionToken,
+  clearNotionToken,
+  markNotionAuto,
+  notionAutoDue,
+  notionConfigured,
+  notionError,
+  notionRequest,
+  notionToken,
+  saveNotionToken,
+} from "./notionHttp";
+export type { NotionReply, NotionRequest } from "./notionHttp";
 
 export const NOTION_DB_ID = "42f4102de7f4816b8423d155a67bdac9";
-export const NOTION_API = "https://api.notion.com/v1";
-export const NOTION_VERSION = "2022-06-28";
-
-const TOKEN_KEY = "smk.notion.token";
-const AUTO_KEY = "smk.notion.auto";
-
-/* ------------------------------------------------------------- token */
-
-/** Trims a pasted token and drops a "Bearer " prefix or surrounding quotes. */
-export function cleanNotionToken(raw: string): string {
-  return `${raw ?? ""}`
-    .trim()
-    .replace(/^bearer\s+/i, "")
-    .replace(/^["']|["']$/g, "")
-    .trim();
-}
-
-export function notionToken(): string {
-  try {
-    return cleanNotionToken(localStorage.getItem(TOKEN_KEY) ?? "");
-  } catch {
-    return "";
-  }
-}
-
-/** Saves the token on this device (empty removes it). Returns the clean token. */
-export function saveNotionToken(raw: string): string {
-  const token = cleanNotionToken(raw);
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // private mode: the token lives for this view only
-  }
-  return token;
-}
-
-export function clearNotionToken(): void {
-  try {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(AUTO_KEY);
-  } catch {
-    // nothing stored
-  }
-}
-
-export function notionConfigured(): boolean {
-  return notionToken().length > 0;
-}
-
-/** The automatic sync runs once per day; the manual button can always run. */
-export function notionAutoDue(day: string): boolean {
-  try {
-    return localStorage.getItem(AUTO_KEY) !== day;
-  } catch {
-    return false;
-  }
-}
-
-export function markNotionAuto(day: string): void {
-  try {
-    localStorage.setItem(AUTO_KEY, day);
-  } catch {
-    // private mode: auto sync simply runs again next start
-  }
-}
 
 /* ------------------------------------------------------------ schema */
 
 interface ColumnDef {
   name: string;
-  create: Record<string, unknown>;
+  /** Only genuinely new columns carry a `create` definition. */
+  create?: Record<string, unknown>;
   accepts: string[];
 }
 
-/** The columns the sync writes. Missing ones are created with a PATCH. */
+/**
+ * The columns the sync writes, with the exact names of the database.
+ * Missing existing-style columns are left out (never created as duplicates).
+ */
 export const NOTION_COLUMNS: ColumnDef[] = [
-  { name: "Datum", create: { date: {} }, accepts: ["date"] },
-  { name: "Genutzt", create: { number: { format: "number" } }, accepts: ["number"] },
-  { name: "Verdient", create: { number: { format: "number" } }, accepts: ["number"] },
-  { name: "Geborgt", create: { number: { format: "number" } }, accepts: ["number"] },
-  { name: "Manuell", create: { number: { format: "number" } }, accepts: ["number"] },
+  { name: "Datum", accepts: ["date"] },
+  { name: "Social-Media-Zeit (Min)", accepts: ["number"] },
+  { name: "Limit (Min)", accepts: ["number"] },
+  { name: "Unter Limit", accepts: ["checkbox"] },
+  { name: "Verdient (Min)", accepts: ["number"] },
+  { name: "Geborgt (Min)", accepts: ["number"] },
+  { name: "Schulden (Min)", accepts: ["number"] },
+  { name: "Manuell (Min)", create: { number: { format: "number" } }, accepts: ["number"] },
   { name: "Vietnamesisch richtig", create: { number: { format: "number" } }, accepts: ["number"] },
-  { name: "Notiz", create: { rich_text: {} }, accepts: ["rich_text"] },
+  { name: "Liegestütze", accepts: ["number"] },
+  { name: "Kniebeugen", accepts: ["number"] },
+  { name: "Klimmzüge", accepts: ["number"] },
+  { name: "Geöffnet", accepts: ["number"] },
+  { name: "Doch nicht", accepts: ["number"] },
+  { name: "Party (Min)", accepts: ["number"] },
+  { name: "Späteste Uhrzeit", accepts: ["rich_text"] },
+  { name: "Serie (Tage)", accepts: ["number"] },
+  { name: "Notiz", accepts: ["rich_text"] },
 ];
 
 export interface SchemaPlan {
-  /** Name of the database's title property. */
+  /** Name of the database's title property (looked up, here "Tag"). */
   titleProp: string;
   /** Columns that do not exist yet and are created with one PATCH. */
   create: Record<string, unknown>;
-  /** Written columns whose type fits. Existing columns of another type are left alone. */
+  /** Written columns that exist with a fitting type (or are created now). */
   usable: Set<string>;
 }
 
@@ -123,13 +88,15 @@ export function schemaPlan(properties: Record<string, { type?: string } | undefi
   for (const column of NOTION_COLUMNS) {
     const existing = properties?.[column.name];
     if (!existing) {
-      create[column.name] = column.create;
-      usable.add(column.name);
-    } else if (column.accepts.includes(`${existing.type ?? ""}`)) {
-      usable.add(column.name);
+      if (column.create) {
+        create[column.name] = column.create;
+        usable.add(column.name);
+      }
+      continue;
     }
+    if (column.accepts.includes(`${existing.type ?? ""}`)) usable.add(column.name);
   }
-  return { titleProp: titleProp || "Name", create, usable };
+  return { titleProp: titleProp || "Tag", create, usable };
 }
 
 /* --------------------------------------------------------------- row */
@@ -138,34 +105,64 @@ export interface NotionDay {
   /** YYYY-MM-DD. */
   day: string;
   used: number;
+  /** Sum of the group limits that day. */
+  limit: number;
+  /** Used time stayed inside the allowance of the day. */
+  underLimit: boolean;
   /** Total earned minutes: training, manual, learning, maths, mail. */
   earned: number;
   borrowed: number;
+  /** Debt that came off that day. */
+  debt: number;
   /** Manual training minutes of the day. */
   manual: number;
   /** Right answers in the Vietnamese course that day. */
   learnCorrect: number;
+  reps: { pushup: number; squat: number; pullup: number };
+  /** Openings of watched apps that day. */
+  opens: number;
+  /** Openings the person did not go through with ("Doch nicht"). */
+  resisted: number;
+  party: number;
+  /** Latest clock time a watched app was in front, e.g. "22:14". */
+  late: string;
+  /** Consecutive days under the limit up to and including this day. */
+  series?: number;
   /** Last "why" answer of the day. */
   note: string;
 }
 
 const whole = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0);
+const text = (value: string): string => `${value ?? ""}`.trim().slice(0, 140);
+
+function richText(value: string): unknown {
+  const line = text(value);
+  return line ? [{ text: { content: line } }] : [];
+}
 
 /** The Notion property object for one day. `usable` filters columns that fit. */
-export function buildDayRow(day: NotionDay, titleProp = "Name", usable?: Set<string>): Record<string, unknown> {
+export function buildDayRow(day: NotionDay, titleProp = "Tag", usable?: Set<string>): Record<string, unknown> {
   const keep = (name: string) => !usable || usable.has(name);
   const properties: Record<string, unknown> = {};
-  properties[titleProp || "Name"] = { title: [{ text: { content: day.day } }] };
+  properties[titleProp || "Tag"] = { title: [{ text: { content: day.day } }] };
   if (keep("Datum")) properties["Datum"] = { date: { start: day.day } };
-  if (keep("Genutzt")) properties["Genutzt"] = { number: whole(day.used) };
-  if (keep("Verdient")) properties["Verdient"] = { number: whole(day.earned) };
-  if (keep("Geborgt")) properties["Geborgt"] = { number: whole(day.borrowed) };
-  if (keep("Manuell")) properties["Manuell"] = { number: whole(day.manual) };
+  if (keep("Social-Media-Zeit (Min)")) properties["Social-Media-Zeit (Min)"] = { number: whole(day.used) };
+  if (keep("Limit (Min)")) properties["Limit (Min)"] = { number: whole(day.limit) };
+  if (keep("Unter Limit")) properties["Unter Limit"] = { checkbox: day.underLimit === true };
+  if (keep("Verdient (Min)")) properties["Verdient (Min)"] = { number: whole(day.earned) };
+  if (keep("Geborgt (Min)")) properties["Geborgt (Min)"] = { number: whole(day.borrowed) };
+  if (keep("Schulden (Min)")) properties["Schulden (Min)"] = { number: whole(day.debt) };
+  if (keep("Manuell (Min)")) properties["Manuell (Min)"] = { number: whole(day.manual) };
   if (keep("Vietnamesisch richtig")) properties["Vietnamesisch richtig"] = { number: whole(day.learnCorrect) };
-  if (keep("Notiz")) {
-    const note = `${day.note ?? ""}`.trim().slice(0, 140);
-    properties["Notiz"] = { rich_text: note ? [{ text: { content: note } }] : [] };
-  }
+  if (keep("Liegestütze")) properties["Liegestütze"] = { number: whole(day.reps?.pushup ?? 0) };
+  if (keep("Kniebeugen")) properties["Kniebeugen"] = { number: whole(day.reps?.squat ?? 0) };
+  if (keep("Klimmzüge")) properties["Klimmzüge"] = { number: whole(day.reps?.pullup ?? 0) };
+  if (keep("Geöffnet")) properties["Geöffnet"] = { number: whole(day.opens) };
+  if (keep("Doch nicht")) properties["Doch nicht"] = { number: whole(day.resisted) };
+  if (keep("Party (Min)")) properties["Party (Min)"] = { number: whole(day.party) };
+  if (keep("Späteste Uhrzeit")) properties["Späteste Uhrzeit"] = { rich_text: richText(day.late) };
+  if (keep("Serie (Tage)")) properties["Serie (Tage)"] = { number: whole(day.series ?? 0) };
+  if (keep("Notiz")) properties["Notiz"] = { rich_text: richText(day.note) };
   return properties;
 }
 
@@ -179,77 +176,12 @@ export function lastNoteOf(entries: GuardReason[], day: string): string {
   }
   if (!best) return "";
   const chip = `${best.chip ?? ""}`.trim();
-  const text = `${best.text ?? ""}`.trim();
-  if (chip && text) return `${chip}: ${text}`.slice(0, 140);
-  return (text || chip).slice(0, 140);
+  const txt = `${best.text ?? ""}`.trim();
+  if (chip && txt) return `${chip}: ${txt}`.slice(0, 140);
+  return (txt || chip).slice(0, 140);
 }
 
-/* ----------------------------------------------------------- requests */
-
-export interface NotionReply {
-  status: number;
-  data: Record<string, unknown> | null;
-}
-
-export type NotionRequest = (method: string, path: string, body?: unknown) => Promise<NotionReply>;
-
-/** The default transport: CapacitorHttp on the phone, fetch in the browser. */
-export function notionRequest(token: string): NotionRequest {
-  const clean = cleanNotionToken(token);
-  return async (method, path, body) => {
-    const url = `${NOTION_API}${path}`;
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${clean}`,
-      "Notion-Version": NOTION_VERSION,
-      "Content-Type": "application/json",
-    };
-    if (Capacitor.isNativePlatform()) {
-      const response = await CapacitorHttp.request({
-        url,
-        method,
-        headers,
-        data: body,
-        connectTimeout: 15000,
-        readTimeout: 20000,
-      });
-      let data: Record<string, unknown> | null = null;
-      if (typeof response.data === "string") {
-        try {
-          data = response.data ? (JSON.parse(response.data) as Record<string, unknown>) : null;
-        } catch {
-          data = null;
-        }
-      } else if (response.data && typeof response.data === "object") {
-        data = response.data as Record<string, unknown>;
-      }
-      return { status: response.status, data };
-    }
-    const response = await fetch(url, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    let data: Record<string, unknown> | null = null;
-    try {
-      data = (await response.json()) as Record<string, unknown>;
-    } catch {
-      data = null;
-    }
-    return { status: response.status, data };
-  };
-}
-
-/** A calm one-line reason for a failed Notion call. */
-export function notionError(status: number, data: Record<string, unknown> | null): string {
-  if (status === 401) return "Der Notion-Token ist ungültig. Bitte neu einfügen.";
-  if (status === 403) return "Die Integration hat keinen Zugriff auf diese Datenbank. Teile sie in Notion mit der Integration.";
-  if (status === 404) return "Datenbank nicht gefunden. Prüfe die ID und teile die Datenbank mit der Integration.";
-  if (status === 429) return "Notion ist gerade ausgelastet. Bitte gleich noch einmal.";
-  if (status >= 500) return "Notion antwortet gerade nicht. Bitte später noch einmal.";
-  const code = `${(data as { code?: string } | null)?.code ?? ""}`;
-  if (code === "object_not_found") return "Datenbank nicht gefunden. Teile die Datenbank mit der Integration.";
-  return `Notion meldet einen Fehler (${status}).`;
-}
+/* ------------------------------------------------------ connection test */
 
 function databaseTitle(data: Record<string, unknown> | null): string {
   const title = data?.title;
@@ -292,6 +224,8 @@ export interface NotionSyncResult {
   error?: string;
 }
 
+const zeroReps = () => ({ pushup: 0, squat: 0, pullup: 0 });
+
 /** All day rows that exist in the app, one per day. */
 export async function collectNotionDays(
   state: AppState,
@@ -301,8 +235,8 @@ export async function collectNotionDays(
   const today = dayKey(now);
   const notes: GuardReason[] = isNativeApp() ? await guardReasons() : [];
   const learnCorrect = (day: string) => Math.max(0, Math.round(state.learn.days[day]?.correct ?? 0));
-  const manualOf = (day: string) =>
-    manualMinutes(state.days[day]?.manual ?? [], state.settings.manualMaxMinutes);
+  const manualOf = (day: string) => manualMinutes(state.days[day]?.manual ?? [], state.settings.manualMaxMinutes);
+  const repsOf = (day: string) => state.days[day]?.reps ?? zeroReps();
   const byDay = new Map<string, NotionDay>();
 
   if (isNativeApp()) {
@@ -310,13 +244,27 @@ export async function collectNotionDays(
     for (const row of stats) {
       if (!row.recorded) continue;
       if (scope === "today" && row.day !== today) continue;
+      let opens = 0;
+      let resisted = 0;
+      for (const app of row.apps ?? []) {
+        opens += app.opens;
+        resisted += app.resisted;
+      }
       byDay.set(row.day, {
         day: row.day,
         used: row.used,
+        limit: row.limit,
+        underLimit: row.used <= row.allowed,
         earned: row.earned + row.earnedAlt,
         borrowed: row.borrowed,
+        debt: row.debt,
         manual: manualOf(row.day),
         learnCorrect: learnCorrect(row.day),
+        reps: repsOf(row.day),
+        opens,
+        resisted,
+        party: row.party,
+        late: row.late,
         note: lastNoteOf(notes, row.day),
       });
     }
@@ -329,10 +277,18 @@ export async function collectNotionDays(
       byDay.set(day, {
         day,
         used: record.used,
+        limit: record.budget,
+        underLimit: record.used <= record.budget,
         earned: record.earned,
         borrowed: record.borrowed,
+        debt: 0,
         manual: manualOf(day),
         learnCorrect: learnCorrect(day),
+        reps: record.reps ?? zeroReps(),
+        opens: Math.max(0, state.opens[day] ?? 0),
+        resisted: 0,
+        party: record.party ?? 0,
+        late: "",
         note: lastNoteOf(notes, day),
       });
     }
@@ -342,20 +298,42 @@ export async function collectNotionDays(
     byDay.set(today, {
       day: today,
       used: record?.used ?? 0,
+      limit: state.settings.budget,
+      underLimit: (record?.used ?? 0) <= state.settings.budget,
       earned: record?.earned ?? 0,
       borrowed: record?.borrowed ?? 0,
+      debt: 0,
       manual: manualOf(today),
       learnCorrect: learnCorrect(today),
+      reps: repsOf(today),
+      opens: Math.max(0, state.opens[today] ?? 0),
+      resisted: 0,
+      party: record?.party ?? 0,
+      late: "",
       note: lastNoteOf(notes, today),
     });
   }
 
-  return [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+  const sorted = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
+  // The series up to each day: consecutive days that stayed under the limit.
+  let lastDay = "";
+  let run = 0;
+  for (const row of sorted) {
+    const previous = (() => {
+      const [y, m, d] = row.day.split("-").map(Number);
+      return dayKey(new Date(y, (m || 1) - 1, (d || 1) - 1));
+    })();
+    if (row.underLimit && lastDay && previous === lastDay) run += 1;
+    else run = row.underLimit ? 1 : 0;
+    row.series = run;
+    lastDay = row.day;
+  }
+  return sorted;
 }
 
 /**
  * Writes one page per day: updates the page with the same title, or creates
- * it. Missing columns are added to the database once.
+ * it. The two new columns are added to the database once when missing.
  */
 export async function syncNotion(
   state: AppState,
