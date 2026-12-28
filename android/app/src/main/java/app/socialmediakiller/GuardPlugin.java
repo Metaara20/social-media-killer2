@@ -32,10 +32,17 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.google.android.gms.auth.GoogleAuthUtil;
-import com.google.android.gms.auth.UserRecoverableAuthException;
+import android.accounts.Account;
+import android.app.PendingIntent;
+
+import com.google.android.gms.auth.api.identity.AuthorizationRequest;
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.Scope;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -49,8 +56,12 @@ import java.util.TreeMap;
 @CapacitorPlugin(name = "Guard")
 public class GuardPlugin extends Plugin {
 
-    /** The account that waits for the consent screen. */
+    /** The sign-in call that waits for Google's consent screen. */
+    private PluginCall pendingConsentCall = null;
     private String pendingEmail = "";
+    private boolean consentPending = false;
+    /** The Gmail scope without the legacy "oauth2:" prefix. */
+    private static final String GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 
     private boolean hasUsageAccess() {
         try {
@@ -356,7 +367,7 @@ public class GuardPlugin extends Plugin {
                             try {
                                 GoogleIdTokenCredential google =
                                         GoogleIdTokenCredential.createFrom(custom.getData());
-                                signInToken(call, google.getId());
+                                requestAuthorization(call, google.getId(), false);
                             } catch (Exception error) {
                                 call.reject("Google-Konto konnte nicht gelesen werden.");
                             }
@@ -364,7 +375,7 @@ public class GuardPlugin extends Plugin {
 
                         @Override
                         public void onError(GetCredentialException error) {
-                            call.reject("Google-Anmeldung abgebrochen.");
+                            call.reject(GmailAuth.reason(error));
                         }
                     });
         } catch (Exception error) {
@@ -372,45 +383,101 @@ public class GuardPlugin extends Plugin {
         }
     }
 
-    /** The Gmail token for one account, off the main thread. */
-    private void signInToken(final PluginCall call, final String email) {
+    /**
+     * Asks the Google Identity Authorization API for the gmail.modify scope.
+     * On the first run Google returns a consent resolution as a PendingIntent.
+     * We send it and wait for the app to come back (see handleOnResume).
+     */
+    private void requestAuthorization(final PluginCall call, final String email, final boolean afterConsent) {
         if (email == null || email.trim().isEmpty()) {
             call.reject("Kein Google-Konto gewählt.");
             return;
         }
-        new Thread(() -> {
-            try {
-                String token = GoogleAuthUtil.getToken(getContext(), email, GmailAuth.SCOPE);
-                if (token == null || token.isEmpty()) {
-                    rejectOnUi(call, "Google hat kein Zugriffstoken geliefert.");
-                    return;
-                }
-                GmailAuth.save(getContext(), email, token);
-                resolveOnUi(call, GmailAuth.status(getContext()));
-            } catch (UserRecoverableAuthException recoverable) {
-                // The Gmail scope needs one consent screen. Show it, then retry.
-                pendingEmail = email;
-                if (getActivity() == null) {
-                    rejectOnUi(call, "Die Zustimmung braucht die geöffnete App.");
-                    return;
-                }
-                getActivity().runOnUiThread(() ->
-                        startActivityForResult(call, recoverable.getIntent(), "gmailConsent"));
-            } catch (Exception error) {
-                rejectOnUi(call, "Google-Anmeldung fehlgeschlagen.");
-            }
-        }, "gmail-sign-in").start();
-    }
-
-    /** Back from Google's consent screen: fetch the token again. */
-    @ActivityCallback
-    private void gmailConsent(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        if (result.getResultCode() != Activity.RESULT_OK) {
-            call.reject("Zugriff auf Gmail wurde nicht erlaubt.");
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Die Anmeldung braucht die geöffnete App.");
             return;
         }
-        signInToken(call, pendingEmail);
+        AuthorizationRequest request = AuthorizationRequest.builder()
+                .setRequestedScopes(java.util.Collections.singletonList(new Scope(GMAIL_SCOPE)))
+                .setAccount(new Account(email.trim(), "com.google"))
+                .build();
+        Identity.getAuthorizationClient(activity)
+                .authorize(request)
+                .addOnSuccessListener(result -> onAuthorizationResult(call, email.trim(), afterConsent, result))
+                .addOnFailureListener(error -> rejectOnUi(call, GmailAuth.reason(error)));
+    }
+
+    private void onAuthorizationResult(final PluginCall call, final String email,
+                                       final boolean afterConsent, final AuthorizationResult result) {
+        if (result.hasResolution()) {
+            if (afterConsent) {
+                rejectOnUi(call, "Zugriff auf Gmail wurde nicht erlaubt.");
+                return;
+            }
+            PendingIntent pending = result.getPendingIntent();
+            if (pending == null) {
+                rejectOnUi(call, "Google braucht eine Zustimmung, konnte sie aber nicht öffnen.");
+                return;
+            }
+            pendingEmail = email;
+            pendingConsentCall = call;
+            consentPending = true;
+            try {
+                pending.send();
+            } catch (Exception error) {
+                pendingConsentCall = null;
+                consentPending = false;
+                rejectOnUi(call, GmailAuth.reason(error));
+            }
+            return;
+        }
+        String token = result.getAccessToken();
+        if (token == null || token.isEmpty()) {
+            rejectOnUi(call, "Google hat kein Zugriffstoken geliefert.");
+            return;
+        }
+        GmailAuth.save(getContext(), email, token);
+        GuardService.markDirty();
+        resolveOnUi(call, GmailAuth.status(getContext()));
+    }
+
+    /** Back from Google's consent screen: ask for the token again. */
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        if (!consentPending) return;
+        consentPending = false;
+        final PluginCall call = pendingConsentCall;
+        final String email = pendingEmail;
+        pendingConsentCall = null;
+        pendingEmail = "";
+        if (call == null) return;
+        requestAuthorization(call, email, true);
+    }
+
+    /**
+     * Step-by-step Google check for the settings screen and the debug card:
+     * client ID, account, consent, token, Gmail profile. Never returns a token.
+     */
+    @PluginMethod
+    public void gmailDiagnose(PluginCall call) {
+        new Thread(() -> {
+            try {
+                JSArray steps = GmailAuth.diagnose(getContext());
+                boolean ok = steps.length() > 0;
+                for (int index = 0; index < steps.length(); index++) {
+                    JSONObject item = steps.optJSONObject(index);
+                    if (item == null || !item.optBoolean("ok", false)) ok = false;
+                }
+                JSObject result = new JSObject();
+                result.put("ok", ok);
+                result.put("steps", steps);
+                resolveOnUi(call, result);
+            } catch (Exception error) {
+                rejectOnUi(call, "Google-Prüfung fehlgeschlagen.");
+            }
+        }, "gmail-diagnose").start();
     }
 
     /** Sign out: the token goes from this phone, and Google is told. */

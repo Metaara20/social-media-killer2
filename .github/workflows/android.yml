@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      requireGmail:
+        description: "Fail the build when the Gmail client ID is missing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,7 +24,26 @@ jobs:
         with:
           bun-version: latest
 
+      # The web client ID is not a secret, so it lives in a repository variable.
+      # A normal build still works without it (the mail way stays hidden).
+      - name: Check the Gmail client ID
+        env:
+          GMAIL_WEB_CLIENT_ID: ${{ vars.VITE_GMAIL_WEB_CLIENT_ID }}
+          REQUIRE_GMAIL: ${{ inputs.requireGmail || vars.REQUIRE_GMAIL }}
+        run: |
+          if [ -z "$GMAIL_WEB_CLIENT_ID" ]; then
+            if [ "$REQUIRE_GMAIL" = "true" ]; then
+              echo "::error::Gmail is required for this build, but the repository variable VITE_GMAIL_WEB_CLIENT_ID is empty. Set it in GitHub → Settings → Secrets and variables → Actions → Variables."
+              exit 1
+            fi
+            echo "No VITE_GMAIL_WEB_CLIENT_ID variable: building without the mail way."
+          else
+            echo "Gmail web client ID is set."
+          fi
+
       - name: Install and build the web app
+        env:
+          VITE_GMAIL_WEB_CLIENT_ID: ${{ vars.VITE_GMAIL_WEB_CLIENT_ID }}
         run: |
           bun install --frozen-lockfile
           bun run build
@@ -47,13 +71,26 @@ jobs:
 
       # Java reads the keystore a little differently than OpenSSL wrote it, so
       # fail here with a clear message instead of inside the Gradle build.
-      - name: Check the signing key
+      # Also writes the SHA-1 to the run summary: it goes into the Android
+      # OAuth client in Google Cloud, with package name app.socialmediakiller.
+      - name: Check the signing key and print the SHA-1
         working-directory: android
         run: |
-          PASS=$(sed -n 's/^storePassword=//p' keystore/keystore.properties)
-          keytool -list -keystore keystore/social-media-killer.p12 -storetype PKCS12 -storepass "$PASS" -alias socialmediakiller
+          PASS=$(sed -n 's/^storePassword=//p' keystore/keystore.properties | tr -d '\r')
+          ALIAS=$(sed -n 's/^keyAlias=//p' keystore/keystore.properties | tr -d '\r')
+          keytool -list -v -keystore keystore/social-media-killer.p12 -storetype PKCS12 \
+            -storepass "$PASS" -alias "$ALIAS" | tee /tmp/keystore.txt
+          SHA1=$(sed -n 's/^[[:space:]]*SHA1: //p' /tmp/keystore.txt | head -n 1 | tr -d '\r')
+          {
+            echo "## Android OAuth client"
+            echo ""
+            echo "- Package name: \`app.socialmediakiller\`"
+            echo "- SHA-1 (signing key social-media-killer.p12): \`$SHA1\`"
+            echo ""
+            echo "Create an Android OAuth client with these two values, and a Web application client for the repository variable \`VITE_GMAIL_WEB_CLIENT_ID\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      # The pure account and streak rules, checked on every push.
+      # The pure account, streak and mail credit rules, checked on every push.
       - name: Run the JVM rule tests
         working-directory: android
         run: |

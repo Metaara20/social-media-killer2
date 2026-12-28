@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { guardDebug, type GuardDebug } from "../lib/guard";
+import { gmailDiagnose, guardDebug, type GmailDiagnosis, type GuardDebug } from "../lib/guard";
 import { todayOf, useApp } from "../lib/store";
 
 const OVERLAYS: Record<string, string> = {
@@ -25,7 +25,20 @@ const PAUSES: Record<string, string> = {
 export function GuardDebugCard() {
   const state = useApp();
   const [data, setData] = useState<GuardDebug | null>(null);
+  const [diag, setDiag] = useState<GmailDiagnosis | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
   const appEarned = todayOf(state).earned;
+
+  const loadDiag = () => {
+    setDiagBusy(true);
+    void gmailDiagnose()
+      .then((result) => setDiag(result))
+      .finally(() => setDiagBusy(false));
+  };
+
+  useEffect(() => {
+    loadDiag();
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -164,6 +177,28 @@ export function GuardDebugCard() {
             <span>Mail-Option</span>
             <b>{data.mailCount} Mails · {data.mailFilter}</b>
           </div>
+          <div className="debug-row">
+            <span>Google-Client-ID im Build</span>
+            <b className={data.gmailConfigured ? undefined : "neg"}>{data.gmailConfigured ? "ja (Web)" : "nein"}</b>
+          </div>
+        </div>
+
+        <div className="debug-diag">
+          <div className="row-between">
+            <span className="label">Google-Verbindung prüfen</span>
+            <button className="btn ghost" disabled={diagBusy} onClick={loadDiag}>
+              {diagBusy ? "prüft …" : "Jetzt prüfen"}
+            </button>
+          </div>
+          <ul className="diag-list">
+            {(!diag || diag.steps.length === 0) && <li className="tiny">Noch nicht geprüft.</li>}
+            {diag?.steps.map((step) => (
+              <li key={step.key} className={step.ok ? "diag-ok" : "diag-bad"}>
+                <b>{step.ok ? "✅" : "❌"} {step.label}</b>
+                <span className="tiny"> {step.detail}</span>
+              </li>
+            ))}
+          </ul>
         </div>
 
         {mismatch && (

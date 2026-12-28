@@ -148,6 +148,7 @@ interface GuardApi {
   gmailStatus(): Promise<GmailReply>;
   gmailSignIn(options: { clientId: string }): Promise<GmailReply>;
   gmailSignOut(): Promise<GmailReply>;
+  gmailDiagnose(): Promise<{ ok?: boolean; steps?: GmailDiagStep[] }>;
   openUsageSettings(): Promise<void>;
   openOverlaySettings(): Promise<void>;
   openBatterySettings(): Promise<void>;
@@ -242,15 +243,63 @@ export interface GmailStatus {
   email: string;
 }
 
-/** The client ID from the build. Empty means the mail way is off. */
-export function gmailClientId(): string {
-  const value = (import.meta.env as Record<string, string | undefined>).VITE_GMAIL_CLIENT_ID;
+/**
+ * The OAuth "Web application" client ID from the build. It is the server
+ * client ID for Google's account picker; the Android client is matched by
+ * Google itself through package name and SHA-1. Empty means the mail way is off.
+ * The old variable name `VITE_GMAIL_CLIENT_ID` is still read as a fallback.
+ */
+export function gmailWebClientId(env: Record<string, string | undefined> = (import.meta.env ?? {}) as Record<string, string | undefined>): string {
+  const next = env.VITE_GMAIL_WEB_CLIENT_ID;
+  const old = env.VITE_GMAIL_CLIENT_ID;
+  const value = typeof next === "string" && next.trim() ? next : old;
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** True only when the build carries a Google client ID. */
+/** Kept under the old name so existing callers do not change. */
+export function gmailClientId(): string {
+  return gmailWebClientId();
+}
+
+/** True only when the build carries a Google web client ID. */
 export function gmailConfigured(): boolean {
-  return gmailClientId().length > 0;
+  return gmailWebClientId().length > 0;
+}
+
+/** The mail way appears only with a client ID in the build and a linked account. */
+export function gmailWayVisible(status: Pick<GmailStatus, "configured" | "connected">): boolean {
+  return status.configured === true && status.connected === true;
+}
+
+export interface GmailDiagStep {
+  key: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface GmailDiagnosis {
+  ok: boolean;
+  steps: GmailDiagStep[];
+}
+
+/** Step-by-step check of the Google connection; never includes a token. */
+export async function gmailDiagnose(): Promise<GmailDiagnosis> {
+  if (!isNativeApp()) return { ok: false, steps: [] };
+  try {
+    const raw = await Guard.gmailDiagnose();
+    const steps = Array.isArray(raw?.steps)
+      ? raw.steps.map((step) => ({
+          key: `${step?.key ?? ""}`,
+          label: `${step?.label ?? ""}`,
+          ok: step?.ok === true,
+          detail: `${step?.detail ?? ""}`,
+        }))
+      : [];
+    return { ok: raw?.ok === true && steps.length > 0, steps };
+  } catch {
+    return { ok: false, steps: [] };
+  }
 }
 
 const emptyGmail = (): GmailStatus => ({ configured: gmailConfigured(), connected: false, email: "" });
@@ -298,7 +347,10 @@ export async function gmailSignOut(): Promise<GmailStatus> {
 export function gmailError(error: unknown): string {
   const text = error instanceof Error ? error.message : `${error ?? ""}`;
   if (/abgebrochen|cancel/i.test(text)) return "Die Anmeldung wurde abgebrochen.";
-  if (/client|eingerichtet/i.test(text)) return "Es fehlt die Google-Client-ID im Build.";
+  if (/10:|developer error/i.test(text)) return "10: Developer error – SHA-1 oder Paketname passt nicht zum Android-Client.";
+  if (/12500/.test(text)) return "12500: Google-Anmeldung nicht möglich. Konto und Play-Dienste prüfen.";
+  if (/403|access not configured/i.test(text)) return "403 access not configured – Gmail API aktivieren und Testnutzer prüfen.";
+  if (/client|eingerichtet/i.test(text)) return "Es fehlt die Web-Client-ID im Build.";
   if (/zustimmung|consent/i.test(text)) return "Der Gmail-Zugriff wurde nicht erlaubt.";
   return "Die Google-Anmeldung hat nicht geklappt. Versuche es noch einmal.";
 }

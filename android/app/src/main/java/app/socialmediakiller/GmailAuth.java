@@ -6,8 +6,10 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.google.android.gms.auth.GoogleAuthUtil;
+import com.google.android.gms.auth.UserRecoverableAuthException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -102,6 +104,8 @@ final class GmailAuth {
      * A token for a background request. Renews it when needed. Returns null
      * when Google wants the person to sign in again; callers show a calm
      * message instead of retrying forever.
+     * The sign-in itself uses the Google Identity Authorization API; this
+     * silent renewal keeps GoogleAuthUtil because it needs no Activity.
      */
     static String freshToken(Context context) {
         String cached = cachedToken(context);
@@ -117,6 +121,114 @@ final class GmailAuth {
             // Consent, network or revoked access: the app asks to reconnect.
             return null;
         }
+    }
+
+    /**
+     * A short reason for a failed Google call. The numbers come from Google
+     * Play services (10 = developer error, 12500 = sign-in failed).
+     */
+    static String reason(Throwable error) {
+        if (error == null) return "Google hat nicht geantwortet.";
+        String raw = error.getMessage() == null ? "" : error.getMessage();
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        if (error instanceof UserRecoverableAuthException) {
+            return "Zustimmung fehlt: „Google verbinden“ erneut tippen.";
+        }
+        if (lower.contains("10:") || lower.contains("developer error")) {
+            return "10: Developer error = SHA-1 oder Paketname passt nicht zum Android-Client.";
+        }
+        if (lower.contains("12500")) {
+            return "12500: Google-Anmeldung nicht möglich. Google-Konto und Play-Dienste prüfen.";
+        }
+        if (lower.contains("12501")) return "Google-Anmeldung abgebrochen.";
+        if (lower.contains("12502")) return "Google-Anmeldung läuft noch. Gleich noch einmal.";
+        if (lower.contains("network") || lower.startsWith("7:")) return "Keine Verbindung zu Google.";
+        if (lower.contains("403") || lower.contains("access not configured")) {
+            return "403 access not configured: Gmail API aktivieren und Testnutzer prüfen.";
+        }
+        if (lower.contains("invalid_client") || lower.contains("deleted_client")) {
+            return "Google-Client-ID passt nicht zum Build (Web-Client-ID prüfen).";
+        }
+        return "Google meldet einen Fehler. Bitte neu verbinden.";
+    }
+
+    /**
+     * Step-by-step check of the Google connection. Never returns a token:
+     * only the result and a short reason for each step.
+     */
+    static JSArray diagnose(Context context) {
+        JSArray steps = new JSArray();
+        String client = clientId(context);
+        steps.put(step("clientId", "Web-Client-ID im Build", !client.isEmpty(),
+                client.isEmpty()
+                        ? "Fehlt: Repository-Variable VITE_GMAIL_WEB_CLIENT_ID setzen und neu bauen."
+                        : "Vorhanden (Web-Client-ID)."));
+
+        String email = email(context);
+        steps.put(step("account", "Google-Konto gewählt", !email.isEmpty(),
+                email.isEmpty() ? "Kein Konto gewählt. Tippe auf „Google verbinden“." : "Konto: " + email));
+
+        String token = null;
+        String tokenDetail = "";
+        if (client.isEmpty()) {
+            tokenDetail = "Ohne Web-Client-ID nicht möglich.";
+        } else if (email.isEmpty()) {
+            tokenDetail = "Ohne Konto nicht möglich.";
+        } else {
+            token = cachedToken(context);
+            if (token == null) {
+                try {
+                    token = GoogleAuthUtil.getToken(context, email, SCOPE);
+                    if (token != null && !token.isEmpty()) save(context, email, token);
+                    else token = null;
+                } catch (Exception error) {
+                    token = null;
+                    tokenDetail = reason(error);
+                }
+            }
+        }
+        boolean haveToken = token != null && !token.isEmpty();
+        steps.put(step("consent", "Zustimmung für Gmail", haveToken,
+                haveToken ? "Erteilt."
+                        : (tokenDetail.isEmpty() ? "Noch keine Zustimmung. Tippe auf „Google verbinden“." : tokenDetail)));
+        steps.put(step("token", "Zugriffstoken erhalten", haveToken,
+                haveToken ? "Token erhalten (wird nicht angezeigt)."
+                        : (tokenDetail.isEmpty() ? "Kein Token erhalten." : tokenDetail)));
+
+        boolean profileOk = false;
+        String profileDetail;
+        if (!haveToken) {
+            profileDetail = "Ohne Token nicht möglich.";
+        } else {
+            try {
+                String who = GmailClient.profile(token);
+                profileOk = true;
+                profileDetail = "Profil gelesen" + (who.isEmpty() ? "." : ": " + who);
+            } catch (GmailClient.Error error) {
+                if (error.code == 403) {
+                    profileDetail = "403 access not configured: Gmail API aktivieren, Testnutzer und Bereich gmail.modify prüfen.";
+                } else if (error.code == 401) {
+                    profileDetail = "401: Token ungültig oder abgelaufen. Bitte neu verbinden.";
+                } else if (error.code == 0) {
+                    profileDetail = "Offline oder keine Verbindung zu Google.";
+                } else {
+                    profileDetail = "HTTP " + error.code + ": " + error.getMessage();
+                }
+            } catch (Exception error) {
+                profileDetail = "Profil-Aufruf fehlgeschlagen.";
+            }
+        }
+        steps.put(step("profile", "Gmail-Profil (GET users/me/profile)", profileOk, profileDetail));
+        return steps;
+    }
+
+    private static JSObject step(String key, String label, boolean ok, String detail) {
+        JSObject item = new JSObject();
+        item.put("key", key);
+        item.put("label", label);
+        item.put("ok", ok);
+        item.put("detail", detail);
+        return item;
     }
 
     /** Sign out: drop the token and try to revoke it at Google. */

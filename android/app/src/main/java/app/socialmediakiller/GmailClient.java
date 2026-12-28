@@ -53,6 +53,12 @@ final class GmailClient {
         }
     }
 
+    /** GET /profile: the address of the connected account. Used by the check only. */
+    static String profile(String token) throws Error {
+        JSONObject answer = get(token, BASE + "/profile");
+        return answer.optString("emailAddress", "");
+    }
+
     /** Newest first, only the headers the card shows. */
     static List<Mail> list(String token, String query, int max) throws Error {
         String url = BASE + "/messages?maxResults=" + Math.max(1, Math.min(25, max))

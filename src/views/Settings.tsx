@@ -34,6 +34,7 @@ import {
   clearLockImage,
   clearReasonImage,
   gmailConfigured,
+  gmailDiagnose,
   gmailError,
   gmailSignIn,
   gmailSignOut,
@@ -49,6 +50,7 @@ import {
   resetGuardAccount,
   startGuard,
   stopGuard,
+  type GmailDiagnosis,
   type GmailStatus,
   type GuardStatus,
 } from "../lib/guard";
@@ -245,6 +247,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [google, setGoogle] = useState<GmailStatus | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleNote, setGoogleNote] = useState("");
+  const [googleDiag, setGoogleDiag] = useState<GmailDiagnosis | null>(null);
+  const [googleDiagBusy, setGoogleDiagBusy] = useState(false);
   const [backupNote, setBackupNote] = useState("");
   const [pendingBackup, setPendingBackup] = useState<AppState | null>(null);
   const [notionValue, setNotionValue] = useState(() => notionToken());
@@ -322,6 +326,13 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     setNotionValue("");
     setNotionSaved(false);
     setNotionNote("Token gelöscht.");
+  };
+
+  const runGoogleDiagnose = () => {
+    setGoogleDiagBusy(true);
+    void gmailDiagnose()
+      .then((result) => setGoogleDiag(result))
+      .finally(() => setGoogleDiagBusy(false));
   };
 
   const protect = (run: () => void, title = "PIN eingeben") => {
@@ -1206,11 +1217,12 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 {!gmailConfigured() ? (
                   <>
                     <p className="note">
-                      Dieses Build hat keine Google-Client-ID. „E-Mails aufräumen“ erscheint nicht.
+                      Dieses Build hat keine Web-Client-ID. „E-Mails aufräumen“ erscheint nicht.
                     </p>
                     <p className="tiny">
-                      Die Anmeldung braucht ein eigenes Google-Cloud-Projekt und eine Android-Client-ID. Die Anleitung
-                      steht in docs/gmail-setup.md.
+                      Die Anmeldung braucht ein Google-Cloud-Projekt mit zwei OAuth-Clients (Webanwendung und Android).
+                      Die Web-Client-ID steht in der Repository-Variable VITE_GMAIL_WEB_CLIENT_ID. Die Anleitung steht in
+                      docs/gmail-setup.md.
                     </p>
                   </>
                 ) : google?.connected ? (
@@ -1258,6 +1270,24 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   </>
                 )}
                 {googleNote && <p className="tiny neg">{googleNote}</p>}
+                {native && (
+                  <>
+                    <button className="btn" disabled={googleDiagBusy} onClick={runGoogleDiagnose}>
+                      {googleDiagBusy ? "Google wird geprüft …" : "Google-Verbindung prüfen"}
+                    </button>
+                    {googleDiag && (
+                      <ul className="diag-list">
+                        {googleDiag.steps.length === 0 && <li className="diag-bad">❌ Keine Antwort von der Google-Prüfung.</li>}
+                        {googleDiag.steps.map((step) => (
+                          <li key={step.key} className={step.ok ? "diag-ok" : "diag-bad"}>
+                            <b>{step.ok ? "✅" : "❌"} {step.label}</b>
+                            <span className="tiny"> {step.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
 
                 <Range
                   label="Mails pro Weg"
