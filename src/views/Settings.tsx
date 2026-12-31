@@ -14,6 +14,7 @@ import { makeBackup, readBackup } from "../lib/backup";
 import {
   NOTION_DB_ID,
   clearNotionToken,
+  listNotionDatabases,
   markNotionAuto,
   notionConfigured,
   notionToken,
@@ -256,6 +257,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [notionSaved, setNotionSaved] = useState(() => notionConfigured());
   const [notionBusy, setNotionBusy] = useState(false);
   const [notionNote, setNotionNote] = useState("");
+  const [notionList, setNotionList] = useState<{ id: string; title: string }[] | null>(null);
   const [planSource, setPlanSource] = useState(() => state.settings.notionPlan);
   const [planDone, setPlanDone] = useState(() => state.settings.notionPlanDoneProp);
   const [planDate, setPlanDate] = useState(() => state.settings.notionPlanDateProp);
@@ -312,6 +314,28 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     void testNotionConnection(notionValue)
       .then((result) => {
         setNotionNote(result.ok ? `Verbunden mit „${result.title || "Datenbank"}“.` : result.error ?? "Keine Verbindung.");
+      })
+      .finally(() => setNotionBusy(false));
+  };
+
+  const showNotionDatabases = () => {
+    if (!notionValue.trim()) return;
+    setNotionBusy(true);
+    setNotionNote("Notion wird gefragt …");
+    void listNotionDatabases(notionValue)
+      .then((result) => {
+        if (!result.ok) {
+          setNotionList(null);
+          setNotionNote(result.error ?? "Keine Verbindung.");
+          return;
+        }
+        const list = result.databases ?? [];
+        setNotionList(list);
+        setNotionNote(
+          list.length === 0
+            ? "Der Token sieht keine Datenbank. Teile die Datenbank in Notion mit der Integration."
+            : `${list.length} ${list.length === 1 ? "Datenbank" : "Datenbanken"} gefunden.`,
+        );
       })
       .finally(() => setNotionBusy(false));
   };
@@ -1570,6 +1594,21 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   </button>
                 </div>
                 {notionNote && <p className="tiny">{notionNote}</p>}
+                <div className="row-gap">
+                  <button className="btn ghost" disabled={!notionValue.trim() || notionBusy} onClick={showNotionDatabases}>
+                    Datenbanken anzeigen
+                  </button>
+                </div>
+                {notionList && notionList.length > 0 && (
+                  <div>
+                    <p className="tiny">Diese Datenbanken sieht der Token (Diagnose, nur zum Nachschauen):</p>
+                    {notionList.map((db) => (
+                      <p className="tiny" key={db.id}>
+                        <strong>{db.title}</strong> — {db.id}
+                      </p>
+                    ))}
+                  </div>
+                )}
                 <p className="tiny">
                   Der Token bleibt nur auf diesem Gerät und wird nie in eine Sicherung geschrieben. Die App
                   synchronisiert einmal pro Tag automatisch den heutigen Eintrag.

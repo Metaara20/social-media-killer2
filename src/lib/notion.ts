@@ -30,7 +30,7 @@ export {
 } from "./notionHttp";
 export type { NotionReply, NotionRequest } from "./notionHttp";
 
-export const NOTION_DB_ID = "42f4102de7f4816b8423d155a67bdac9";
+export const NOTION_DB_ID = "0ce4102de7f482f18b3b81368cf5c536";
 
 /* ------------------------------------------------------------ schema */
 
@@ -208,6 +208,37 @@ export async function testNotionConnection(token: string, request?: NotionReques
     const res = await (request ?? notionRequest(clean))("GET", `/databases/${NOTION_DB_ID}`);
     if (res.status < 200 || res.status >= 300) return { ok: false, error: notionError(res.status, res.data) };
     return { ok: true, title: databaseTitle(res.data) };
+  } catch {
+    return { ok: false, error: "Keine Verbindung zu Notion. Prüfe das Internet." };
+  }
+}
+
+export interface NotionDatabase {
+  id: string;
+  title: string;
+}
+
+/** Temporary diagnostic: lists the databases the token can access. Writes nothing. */
+export async function listNotionDatabases(
+  token: string,
+  request?: NotionRequest,
+): Promise<{ ok: boolean; databases?: NotionDatabase[]; error?: string }> {
+  const clean = cleanNotionToken(token);
+  if (!clean) return { ok: false, error: "Kein Notion-Token eingetragen." };
+  try {
+    const res = await (request ?? notionRequest(clean))("POST", "/search", {
+      filter: { property: "object", value: "database" },
+      page_size: 100,
+    });
+    if (res.status < 200 || res.status >= 300) return { ok: false, error: notionError(res.status, res.data) };
+    const results = Array.isArray(res.data?.results) ? (res.data.results as Record<string, unknown>[]) : [];
+    const databases = results
+      .filter((r) => `${r?.object ?? ""}` === "database")
+      .map((r) => ({
+        id: `${r.id ?? ""}`.replace(/-/g, ""),
+        title: databaseTitle(r) || "(ohne Namen)",
+      }));
+    return { ok: true, databases };
   } catch {
     return { ok: false, error: "Keine Verbindung zu Notion. Prüfe das Internet." };
   }

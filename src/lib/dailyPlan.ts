@@ -103,7 +103,7 @@ export function parseNotionSource(raw: string): PlanSource | null {
   } catch {
     url = null;
   }
-  if (url && /(^|\.)notion\.(so|site)$/i.test(url.hostname)) {
+  if (url && (/(^|\.)notion\.(so|site)$/i.test(url.hostname) || /^app\.notion\.com$/i.test(url.hostname))) {
     const view = url.searchParams.get("v");
     const pageParam = url.searchParams.get("p");
     const pathId = canonicalId(url.pathname);

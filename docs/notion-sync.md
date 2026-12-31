@@ -5,7 +5,7 @@ ihn, statt einen zweiten anzulegen. Zusätzlich liest sie einen **Daily Plan**
 (Seite oder Aufgaben-Datenbank) und zeigt ihn auf dem Startbildschirm unter
 „Heute“ sowie optional unter „Zeit zurückholen“.
 
-Datenbank-ID: `42f4102de7f4816b8423d155a67bdac9`
+Datenbank-ID: `0ce4102de7f482f18b3b81368cf5c536`
 
 ## 1. Integration und Token
 
