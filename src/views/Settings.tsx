@@ -373,8 +373,10 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     void refreshDailyPlan({ source: nextSource, doneProp: nextDone, dateProp: nextDate, force: true })
       .then((result) => {
         if (result.ok) {
-          const open = openPlanItems(result.cache?.items ?? []).length;
-          setPlanNote(`${open} offene Aufgaben geladen.`);
+          const all = result.cache?.items ?? [];
+          const open = openPlanItems(all).length;
+          const kind = result.cache?.mode === "database" ? "Datenbank" : "Seite";
+          setPlanNote(`${open} offene Aufgaben geladen (${all.length} Einträge, gelesen als ${kind}).`);
         } else {
           setPlanNote(result.error ?? "Keine Verbindung.");
         }

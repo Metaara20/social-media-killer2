@@ -39,11 +39,13 @@ export function HomeView({
   onBorrowed,
   onLearn,
   onStats,
+  onTasks,
 }: {
   onTrain: () => void;
   onBorrowed?: () => void;
   onLearn?: () => void;
   onStats?: () => void;
+  onTasks?: () => void;
 }) {
   const state = useApp();
   const day = todayOf(state);
@@ -260,6 +262,11 @@ export function HomeView({
         <button className="btn ghost home-borrow" disabled={blocked} onClick={() => void borrow()}>
           {blocked ? "Schuldenlimit erreicht" : "15 Min borgen"}
         </button>
+        {settings.notionPlan.trim() && (
+          <button className="btn primary home-tasks" onClick={() => onTasks?.()}>
+            To-Do-Aufgaben
+          </button>
+        )}
       </div>
 
       {settings.goalEnabled && (

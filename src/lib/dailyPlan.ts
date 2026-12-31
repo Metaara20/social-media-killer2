@@ -158,8 +158,8 @@ export function parseBlocks(blocks: unknown[]): PlanItem[] {
 }
 
 /** Reads all blocks of a page, following `has_more` / `next_cursor`. */
-export async function fetchPageItems(pageId: string, request: NotionRequest): Promise<PlanItem[]> {
-  const items: PlanItem[] = [];
+async function fetchBlockChildren(pageId: string, request: NotionRequest): Promise<unknown[]> {
+  const blocks: unknown[] = [];
   let cursor = "";
   for (let page = 0; page < 50; page += 1) {
     const query = `page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`;
@@ -167,12 +167,27 @@ export async function fetchPageItems(pageId: string, request: NotionRequest): Pr
     if (res.status < 200 || res.status >= 300) {
       throw new PlanFailure(notionError(res.status, res.data), res.status, res.data);
     }
-    items.push(...parseBlocks(Array.isArray(res.data?.results) ? res.data.results : []));
+    blocks.push(...(Array.isArray(res.data?.results) ? res.data.results : []));
     const next = typeof res.data?.next_cursor === "string" ? res.data.next_cursor : "";
     if (res.data?.has_more === true && next) cursor = next;
     else break;
   }
-  return items;
+  return blocks;
+}
+
+export async function fetchPageItems(pageId: string, request: NotionRequest): Promise<PlanItem[]> {
+  return parseBlocks(await fetchBlockChildren(pageId, request));
+}
+
+/** Databases embedded in a page (child_database blocks); the block id is the database id. */
+export function childDatabaseIds(blocks: unknown[]): string[] {
+  const ids: string[] = [];
+  for (const raw of Array.isArray(blocks) ? blocks : []) {
+    const block = raw as { id?: string; type?: string } | null;
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "child_database" && typeof block.id === "string" && block.id) ids.push(block.id);
+  }
+  return ids;
 }
 
 /* ----------------------------------------------------------- database */
@@ -211,7 +226,8 @@ export function databaseSchema(properties: Record<string, PropertyDef>, wanted: 
       const type = properties[name]?.type;
       return type === "checkbox" || type === "status";
     });
-    doneProp = candidates.find((name) => /^(erledigt|done|fertig|completed?)$/i.test(name)) ?? candidates[0] ?? "";
+    const plain = (name: string) => name.trim().replace(/[?!.:]+$/, "").trim();
+    doneProp = candidates.find((name) => /^(erledigt|done|fertig|completed?)$/i.test(plain(name))) ?? candidates[0] ?? "";
     if (!doneProp) throw new PlanFailure("Keine Erledigt-Spalte (Checkbox oder Status) in der Datenbank.");
     doneType = properties[doneProp]?.type === "status" ? "status" : "checkbox";
   }
@@ -495,10 +511,22 @@ export async function refreshDailyPlan(options: PlanRefreshOptions = {}): Promis
     } else {
       mode = parsed.mode;
     }
-    const items =
-      mode === "database"
-        ? await fetchDatabaseTasks(parsed.id, { doneProp: options.doneProp, dateProp: options.dateProp, today }, request)
-        : await fetchPageItems(parsed.id, request);
+    const wanted = { doneProp: options.doneProp, dateProp: options.dateProp, today };
+    let items: PlanItem[];
+    if (mode === "database") {
+      items = await fetchDatabaseTasks(parsed.id, wanted, request);
+    } else {
+      const blocks = await fetchBlockChildren(parsed.id, request);
+      items = parseBlocks(blocks);
+      // A page like a habit tracker holds its rows in an embedded database.
+      for (const dbId of childDatabaseIds(blocks)) {
+        try {
+          items.push(...(await fetchDatabaseTasks(dbId, wanted, request)));
+        } catch {
+          // Embedded database without a usable done column: keep the page items.
+        }
+      }
+    }
     const cache: PlanCache = { source, mode, fetchedAt: now, day: today, items };
     writePlanCache(cache);
     return { ok: true, cache };
