@@ -245,6 +245,36 @@ describe("Daily Plan habit tracker", () => {
     expect(tasks.map((task) => `${task.text}:${task.checked}`)).toEqual(["Room:false", "Yoga:true"]);
   });
 
+  test("the guard list carries habit rows with the record database and its columns", () => {
+    const habit: PlanItem = {
+      id: "h2",
+      kind: "task",
+      text: "Room",
+      checked: false,
+      habit: {
+        formula: "Done?",
+        recordDb: "rec-db-id",
+        trackerDb: "tracker-db",
+        relationProp: "Habit",
+        dateProp: "Datum",
+      },
+    };
+    writePlanCache(cacheWith([habit, todo("b1", "Mathe üben")]));
+    expect(planTasksForGuard()).toContainEqual({
+      id: "h2",
+      text: "Room",
+      mode: "habit",
+      doneProp: "",
+      doneType: "checkbox",
+      recordDb: "rec-db-id",
+      relationProp: "Habit",
+      dateProp: "Datum",
+    });
+    // Without the record columns the guard cannot add the record page.
+    writePlanCache(cacheWith([{ ...habit, habit: { formula: "Done?", recordDb: "rec-db-id", trackerDb: "tracker-db" } }]));
+    expect(planTasksForGuard()).toEqual([]);
+  });
+
   test("ticking a habit adds a record page with today's date", async () => {
     const calls: { method: string; path: string; body?: unknown }[] = [];
     const request: NotionRequest = async (method, path, body) => {

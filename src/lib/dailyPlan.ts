@@ -38,8 +38,15 @@ export interface PlanItem {
   /**
    * Habit tracker rows: the done state is a formula and ticking adds a record
    * page in the linked records database (like Notion's "Do Now" button).
+   * relationProp and dateProp are the column names in the records database.
    */
-  habit?: { formula: string; recordDb: string; trackerDb: string };
+  habit?: {
+    formula: string;
+    recordDb: string;
+    trackerDb: string;
+    relationProp?: string;
+    dateProp?: string;
+  };
 }
 
 export interface PlanCache {
@@ -422,8 +429,41 @@ export async function fetchDatabaseTasks(
   }
   const tasks = parseTaskPages(rows, schema, today);
   if (!schema.habit) return tasks;
-  const habit = { formula: schema.habit.formula, recordDb: schema.habit.recordDb, trackerDb: databaseId };
+  // Learn the record columns now so the background guard can tick without a schema read.
+  let columns: { relationProp?: string; dateProp?: string } = {};
+  try {
+    const resolved = await resolveRecordColumns(schema.habit.recordDb, databaseId, request);
+    if (!("error" in resolved)) columns = resolved;
+  } catch {
+    // columns stay unknown; ticking looks them up later
+  }
+  const habit = {
+    formula: schema.habit.formula,
+    recordDb: schema.habit.recordDb,
+    trackerDb: databaseId,
+    relationProp: columns.relationProp,
+    dateProp: columns.dateProp,
+  };
   return tasks.map((task) => ({ ...task, habit }));
+}
+
+/** Finds the column in the records database that links back and the date column. */
+async function resolveRecordColumns(
+  recordDb: string,
+  trackerDb: string,
+  request: NotionRequest,
+): Promise<{ relationProp: string; dateProp: string } | { error: string }> {
+  const meta = await request("GET", `/databases/${recordDb}`);
+  if (meta.status < 200 || meta.status >= 300) return { error: notionError(meta.status, meta.data) };
+  const props = (meta.data?.properties ?? {}) as Record<string, PropertyDef>;
+  const relationProp = Object.keys(props).find((name) => {
+    const relation = props[name]?.relation as { database_id?: string } | undefined;
+    return props[name]?.type === "relation" && normId(relation?.database_id) === normId(trackerDb);
+  });
+  const dateProp = Object.keys(props).find((name) => props[name]?.type === "date");
+  if (!relationProp) return { error: "In der Datensatz-Datenbank fehlt die Verknüpfung zur Gewohnheit." };
+  if (!dateProp) return { error: "In der Datensatz-Datenbank fehlt eine Datum-Spalte." };
+  return { relationProp, dateProp };
 }
 
 /* --------------------------------------------------------------- tick */
@@ -457,23 +497,20 @@ export async function tickPlanItem(
     } else if (item.habit) {
       // Habit tracker: like the "Do Now" button, add a record page for today.
       const { recordDb, trackerDb } = item.habit;
-      const meta = await req("GET", `/databases/${recordDb}`);
-      if (meta.status < 200 || meta.status >= 300) {
-        return { ok: false, error: notionError(meta.status, meta.data) };
+      let columns: { relationProp: string; dateProp: string } | null =
+        item.habit.relationProp && item.habit.dateProp
+          ? { relationProp: item.habit.relationProp, dateProp: item.habit.dateProp }
+          : null;
+      if (!columns) {
+        const resolved = await resolveRecordColumns(recordDb, trackerDb, req);
+        if ("error" in resolved) return { ok: false, error: resolved.error };
+        columns = resolved;
       }
-      const props = (meta.data?.properties ?? {}) as Record<string, PropertyDef>;
-      const backName = Object.keys(props).find((name) => {
-        const relation = props[name]?.relation as { database_id?: string } | undefined;
-        return props[name]?.type === "relation" && normId(relation?.database_id) === normId(trackerDb);
-      });
-      const dateName = Object.keys(props).find((name) => props[name]?.type === "date");
-      if (!backName) return { ok: false, error: "In der Datensatz-Datenbank fehlt die Verknüpfung zur Gewohnheit." };
-      if (!dateName) return { ok: false, error: "In der Datensatz-Datenbank fehlt eine Datum-Spalte." };
       res = await req("POST", "/pages", {
         parent: { database_id: recordDb },
         properties: {
-          [backName]: { relation: [{ id: item.id }] },
-          [dateName]: { date: { start: dayKey() } },
+          [columns.relationProp]: { relation: [{ id: item.id }] },
+          [columns.dateProp]: { date: { start: dayKey() } },
         },
       });
     } else {
@@ -513,10 +550,16 @@ function sanitizeItem(raw: unknown): PlanItem | null {
 function sanitizeHabit(raw: unknown): PlanItem["habit"] | undefined {
   const habit = raw as Partial<NonNullable<PlanItem["habit"]>> | null;
   if (!habit || typeof habit !== "object") return undefined;
-  const { formula, recordDb, trackerDb } = habit;
+  const { formula, recordDb, trackerDb, relationProp, dateProp } = habit;
   if (typeof formula !== "string" || typeof recordDb !== "string" || typeof trackerDb !== "string") return undefined;
   if (!formula || !recordDb || !trackerDb) return undefined;
-  return { formula, recordDb, trackerDb };
+  return {
+    formula,
+    recordDb,
+    trackerDb,
+    relationProp: typeof relationProp === "string" && relationProp ? relationProp : undefined,
+    dateProp: typeof dateProp === "string" && dateProp ? dateProp : undefined,
+  };
 }
 
 export function readPlanCache(): PlanCache | null {
@@ -685,23 +728,49 @@ export function openPlanItems(items: PlanItem[]): PlanItem[] {
   return (items ?? []).filter((item) => (item.kind === "todo" || item.kind === "task") && !item.checked);
 }
 
-/** Open tasks as the guard needs them for "Zeit zurückholen" (max 20). */
-export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): {
+/**
+ * Open tasks as the guard needs them for "Zeit zurückholen" (max 20).
+ * Habit tracker rows come as mode "habit" with the record database and its
+ * columns, so the background guard can add the record page itself.
+ */
+export interface GuardPlanTask {
   id: string;
   text: string;
-  mode: "block" | "page";
+  mode: "block" | "page" | "habit";
   doneProp: string;
   doneType: "checkbox" | "status";
-}[] {
+  recordDb?: string;
+  relationProp?: string;
+  dateProp?: string;
+}
+
+export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): GuardPlanTask[] {
   if (!cache) return [];
-  return openPlanItems(cache.items)
-    .filter((item) => !item.habit)
-    .slice(0, 20)
-    .map((item) => ({
+  const tasks: GuardPlanTask[] = [];
+  for (const item of openPlanItems(cache.items)) {
+    if (tasks.length >= 20) break;
+    if (item.habit) {
+      // Without the record columns the guard cannot add the record page.
+      if (!item.habit.relationProp || !item.habit.dateProp) continue;
+      tasks.push({
+        id: item.id,
+        text: item.text.slice(0, 120),
+        mode: "habit",
+        doneProp: item.doneProp ?? "",
+        doneType: item.doneType ?? "checkbox",
+        recordDb: item.habit.recordDb,
+        relationProp: item.habit.relationProp,
+        dateProp: item.habit.dateProp,
+      });
+      continue;
+    }
+    tasks.push({
       id: item.id,
       text: item.text.slice(0, 120),
       mode: item.kind === "task" ? "page" : "block",
       doneProp: item.doneProp ?? "",
       doneType: item.doneType ?? "checkbox",
-    }));
+    });
+  }
+  return tasks;
 }

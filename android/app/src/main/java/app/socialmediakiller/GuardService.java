@@ -2949,17 +2949,25 @@ public class GuardService extends Service {
     private static final class PlanTask {
         final String id;
         final String text;
-        /** "block" for a page to-do, "page" for a database task row. */
+        /** "block" for a page to-do, "page" for a database task row, "habit" for a habit tracker row. */
         final String mode;
         final String doneProp;
         final String doneType;
+        /** Habit mode: records database and its relation and date columns. */
+        final String recordDb;
+        final String relationProp;
+        final String dateProp;
 
-        PlanTask(String id, String text, String mode, String doneProp, String doneType) {
+        PlanTask(String id, String text, String mode, String doneProp, String doneType,
+                 String recordDb, String relationProp, String dateProp) {
             this.id = id;
             this.text = text;
             this.mode = mode;
             this.doneProp = doneProp;
             this.doneType = doneType;
+            this.recordDb = recordDb;
+            this.relationProp = relationProp;
+            this.dateProp = dateProp;
         }
     }
 
@@ -2972,12 +2980,17 @@ public class GuardService extends Service {
                 if (item == null) continue;
                 String id = item.optString("id", "").trim();
                 if (id.isEmpty()) continue;
+                String rawMode = item.optString("mode", "block");
+                String mode = "habit".equals(rawMode) ? "habit" : ("page".equals(rawMode) ? "page" : "block");
                 tasks.add(new PlanTask(
                         id,
                         item.optString("text", "Aufgabe"),
-                        "page".equals(item.optString("mode", "block")) ? "page" : "block",
+                        mode,
                         item.optString("doneProp", ""),
-                        "status".equals(item.optString("doneType", "checkbox")) ? "status" : "checkbox"));
+                        "status".equals(item.optString("doneType", "checkbox")) ? "status" : "checkbox",
+                        item.optString("recordDb", ""),
+                        item.optString("relationProp", ""),
+                        item.optString("dateProp", "")));
             }
         } catch (Exception ignored) {
             // a broken cache means no tasks, never a crash
@@ -2995,7 +3008,10 @@ public class GuardService extends Service {
                         .put("text", task.text)
                         .put("mode", task.mode)
                         .put("doneProp", task.doneProp)
-                        .put("doneType", task.doneType));
+                        .put("doneType", task.doneType)
+                        .put("recordDb", task.recordDb)
+                        .put("relationProp", task.relationProp)
+                        .put("dateProp", task.dateProp));
             } catch (Exception ignored) {
                 // skip one unreadable task
             }
@@ -3097,7 +3113,8 @@ public class GuardService extends Service {
         new Thread(() -> {
             String failure = null;
             try {
-                NotionClient.tick(token, task.id, task.mode, task.doneProp, task.doneType);
+                NotionClient.tick(token, task.id, task.mode, task.doneProp, task.doneType,
+                        task.recordDb, task.relationProp, task.dateProp);
             } catch (NotionClient.Error error) {
                 failure = error.getMessage();
             } catch (Exception error) {

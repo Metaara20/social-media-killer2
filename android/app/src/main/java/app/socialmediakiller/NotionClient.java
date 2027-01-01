@@ -1,5 +1,6 @@
 package app.socialmediakiller;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -9,13 +10,17 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * The one Notion call the lock screen needs: tick a Daily Plan item.
  * A page to-do block is patched with `to_do.checked = true`; a database task
- * page gets its checkbox or status property set to done. The token is sent
- * only in the Authorization header and is never logged. Success means HTTP
- * 2xx from Notion — nothing else counts.
+ * page gets its checkbox or status property set to done; a habit tracker row
+ * gets a new record page in the records database for today (like "Do Now").
+ * The token is sent only in the Authorization header and is never logged.
+ * Success means HTTP 2xx from Notion — nothing else counts.
  */
 final class NotionClient {
 
@@ -37,20 +42,46 @@ final class NotionClient {
     }
 
     /**
-     * @param mode     "page" for a database task page, "block" for a to-do block
-     * @param doneProp database mode: name of the checkbox/status property
-     * @param doneType database mode: "status" or "checkbox"
+     * @param mode         "page" for a database task page, "block" for a to-do block,
+     *                     "habit" for a habit tracker row
+     * @param doneProp     database mode: name of the checkbox/status property
+     * @param doneType     database mode: "status" or "checkbox"
+     * @param recordDb     habit mode: database that stores the records (Habit Records)
+     * @param relationProp habit mode: relation column in the records database
+     * @param dateProp     habit mode: date column in the records database
      */
-    static void tick(String token, String id, String mode, String doneProp, String doneType) throws Error {
+    static void tick(String token, String id, String mode, String doneProp, String doneType,
+                     String recordDb, String relationProp, String dateProp) throws Error {
         String cleanToken = token == null ? "" : token.trim();
         if (cleanToken.isEmpty()) throw new Error("Kein Notion-Token eingetragen.", 0);
         String cleanId = id == null ? "" : id.trim();
         if (cleanId.isEmpty()) throw new Error("Aufgabe ohne ID.", 0);
 
+        boolean habit = "habit".equals(mode);
+        String habitDb = recordDb == null ? "" : recordDb.trim();
+        String habitRel = relationProp == null ? "" : relationProp.trim();
+        String habitDate = dateProp == null ? "" : dateProp.trim();
+        if (habit && (habitDb.isEmpty() || habitRel.isEmpty() || habitDate.isEmpty())) {
+            throw new Error("Für die Gewohnheit fehlen die Angaben aus der Datensatz-Datenbank.", 0);
+        }
+
         String path;
         String body;
+        String method;
         try {
-            if ("page".equals(mode)) {
+            if (habit) {
+                JSONArray links = new JSONArray().put(new JSONObject().put("id", cleanId));
+                JSONObject properties = new JSONObject();
+                properties.put(habitRel, new JSONObject().put("relation", links));
+                properties.put(habitDate, new JSONObject()
+                        .put("date", new JSONObject().put("start", todayKey())));
+                body = new JSONObject()
+                        .put("parent", new JSONObject().put("database_id", habitDb))
+                        .put("properties", properties)
+                        .toString();
+                path = "/pages";
+                method = "POST";
+            } else if ("page".equals(mode)) {
                 String prop = doneProp == null || doneProp.trim().isEmpty() ? "Erledigt" : doneProp.trim();
                 JSONObject value = new JSONObject();
                 if ("status".equals(doneType)) {
@@ -62,9 +93,11 @@ final class NotionClient {
                 properties.put(prop, value);
                 body = new JSONObject().put("properties", properties).toString();
                 path = "/pages/" + cleanId;
+                method = "PATCH";
             } else {
                 body = new JSONObject().put("to_do", new JSONObject().put("checked", true)).toString();
                 path = "/blocks/" + cleanId;
+                method = "PATCH";
             }
         } catch (Exception error) {
             throw new Error("Notion-Anfrage konnte nicht gebaut werden.", 0);
@@ -73,7 +106,7 @@ final class NotionClient {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(BASE + path).openConnection();
-            connection.setRequestMethod("PATCH");
+            connection.setRequestMethod(method);
             connection.setConnectTimeout(TIMEOUT_MS);
             connection.setReadTimeout(TIMEOUT_MS);
             connection.setRequestProperty("Authorization", "Bearer " + cleanToken);
@@ -98,6 +131,11 @@ final class NotionClient {
         } finally {
             if (connection != null) connection.disconnect();
         }
+    }
+
+    /** Today's local date as YYYY-MM-DD, the value Notion's date property uses. */
+    private static String todayKey() {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
     }
 
     private static void drain(InputStream stream) {
