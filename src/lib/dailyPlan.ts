@@ -690,8 +690,15 @@ export async function refreshDailyPlan(options: PlanRefreshOptions = {}): Promis
     let diag = "";
     if (mode === "database") {
       items = await fetchDatabaseTasks(parsed.id, wanted, request);
-      const habitNote = items.some((item) => item.habit) ? " · Gewohnheits-Tracker (Done? Formel)" : "";
-      diag = `${await databaseDiag(parsed.id, request)} · ${items.length} Zeilen${habitNote}`;
+      const firstHabit = items.find((item) => item.habit)?.habit;
+      let habitNote = "";
+      if (firstHabit) {
+        habitNote =
+          firstHabit.relationProp && firstHabit.dateProp
+            ? " · Gewohnheits-Tracker (Done? Formel) · Habit Records bereit"
+            : " · Gewohnheits-Tracker (Done? Formel) · Habit Records nicht lesbar (Verknüpfung oder Datum fehlt)";
+      }
+      diag = `${items.length} Zeilen${habitNote} · ${await databaseDiag(parsed.id, request)}`;
     } else {
       const blocks = await fetchBlockChildren(parsed.id, request);
       items = parseBlocks(blocks);

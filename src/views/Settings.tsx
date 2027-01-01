@@ -52,6 +52,7 @@ import {
   resetGuardAccount,
   startGuard,
   stopGuard,
+  syncPlanToGuard,
   type GmailDiagnosis,
   type GmailStatus,
   type GuardStatus,
@@ -379,6 +380,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           const kind = result.cache?.mode === "database" ? "Datenbank" : "Seite";
           const diag = result.cache?.diag ? ` ${result.cache.diag}` : "";
           setPlanNote(`${open} offene Aufgaben geladen (${all.length} Einträge, gelesen als ${kind}).${diag}`);
+          // The guard list for "Zeit zurückholen" must follow right away.
+          void syncPlanToGuard(settings);
         } else {
           setPlanNote(result.error ?? "Keine Verbindung.");
         }
