@@ -4890,3 +4890,85 @@ html[data-app-hidden="true"] *::after {
   min-height: 46px;
   font-size: 14px;
 }
+
+.sound-coll-new {
+  min-height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.sound-coll-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.sound-coll-input,
+.sound-coll-select {
+  width: 100%;
+  min-height: 46px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--ink);
+  font-size: 15px;
+  padding: 0 12px;
+}
+
+.sound-coll-tracks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sound-coll-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+}
+
+.sound-coll-track b {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sound-coll-no {
+  flex: none;
+  width: 20px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sound-coll-step {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+
+.sound-coll-step:disabled {
+  opacity: 0.35;
+}
+
+.sound-coll-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

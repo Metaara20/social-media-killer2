@@ -5,7 +5,11 @@ import {
   audibleEnd,
   autoEnd,
   clampTrim,
+  cleanIds,
+  collectionLabel,
+  collectionName,
   formatClock,
+  moveItem,
   round10,
   soundName,
 } from "../src/lib/sounds";
@@ -85,5 +89,41 @@ describe("soundName", () => {
     expect(soundName("mein lied.final.wav")).toBe("mein lied.final");
     expect(soundName(".mp3")).toBe("Sound");
     expect(soundName("x".repeat(80)).length).toBe(48);
+  });
+});
+
+describe("cleanIds", () => {
+  test("keeps the order and drops sounds that are gone", () => {
+    expect(cleanIds(["b", "x", "a"], new Set(["a", "b"]))).toEqual(["b", "a"]);
+  });
+});
+
+describe("moveItem", () => {
+  test("moves an item up and down", () => {
+    expect(moveItem(["a", "b", "c"], 1, -1)).toEqual(["b", "a", "c"]);
+    expect(moveItem(["a", "b", "c"], 0, 1)).toEqual(["b", "a", "c"]);
+    expect(moveItem(["a", "b", "c"], 2, -1)).toEqual(["a", "c", "b"]);
+  });
+
+  test("keeps the list at the ends and leaves the old list alone", () => {
+    const list = ["a", "b"];
+    expect(moveItem(list, 0, -1)).toEqual(["a", "b"]);
+    expect(moveItem(list, 1, 1)).toEqual(["a", "b"]);
+    expect(moveItem(list, 5, 1)).toEqual(["a", "b"]);
+    expect(list).toEqual(["a", "b"]);
+  });
+});
+
+describe("collectionName", () => {
+  test("trims, folds spaces and shortens long names", () => {
+    expect(collectionName("  Mein   Mix  ")).toBe("Mein Mix");
+    expect(collectionName("   ")).toBe("");
+    expect(collectionName("x".repeat(60)).length).toBe(40);
+  });
+});
+
+describe("collectionLabel", () => {
+  test("marks the lock screen line as a collection", () => {
+    expect(collectionLabel("Regen")).toBe("Sammlung: Regen");
   });
 });

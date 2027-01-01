@@ -18,6 +18,14 @@ export interface StoredSound {
   addedAt: number;
 }
 
+/** A playlist: sounds in a chosen order, played one after the other. */
+export interface StoredCollection {
+  id: string;
+  name: string;
+  soundIds: string[];
+  addedAt: number;
+}
+
 /** The shortest piece a trim may leave, in seconds. */
 export const MIN_CLIP_SECONDS = 0.3;
 /** A small rest after the last sound stays, in seconds. */
@@ -27,13 +35,17 @@ export const SILENCE_LEVEL = 0.015;
 
 const DB_NAME = "smk-sounds";
 const STORE = "sounds";
+const COLLECTIONS = "collections";
+const DB_VERSION = 2;
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE)) {
-        request.result.createObjectStore(STORE, { keyPath: "id" });
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(COLLECTIONS)) {
+        db.createObjectStore(COLLECTIONS, { keyPath: "id" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -41,11 +53,15 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function run<T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+function run<T>(
+  name: string,
+  mode: IDBTransactionMode,
+  act: (store: IDBObjectStore) => IDBRequest<T>,
+): Promise<T> {
   return openDb().then(
     (db) =>
       new Promise<T>((resolve, reject) => {
-        const transaction = db.transaction(STORE, mode);
+        const transaction = db.transaction(name, mode);
         const request = act(transaction.objectStore(STORE));
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error ?? new Error("Speicher nicht verfügbar."));
@@ -54,16 +70,56 @@ function run<T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBReq
 }
 
 export async function listSounds(): Promise<StoredSound[]> {
-  const all = await run<StoredSound[]>("readonly", (store) => store.getAll());
+  const all = await run<StoredSound[]>(STORE, "readonly", (store) => store.getAll());
   return all.sort((a, b) => b.addedAt - a.addedAt);
 }
 
 export async function putSound(sound: StoredSound): Promise<void> {
-  await run("readwrite", (store) => store.put(sound));
+  await run(STORE, "readwrite", (store) => store.put(sound));
 }
 
 export async function removeSound(id: string): Promise<void> {
-  await run("readwrite", (store) => store.delete(id));
+  await run(STORE, "readwrite", (store) => store.delete(id));
+}
+
+export async function listCollections(): Promise<StoredCollection[]> {
+  const all = await run<StoredCollection[]>(COLLECTIONS, "readonly", (store) => store.getAll());
+  return all.sort((a, b) => a.addedAt - b.addedAt);
+}
+
+export async function putCollection(collection: StoredCollection): Promise<void> {
+  await run(COLLECTIONS, "readwrite", (store) => store.put(collection));
+}
+
+export async function removeCollection(id: string): Promise<void> {
+  await run(COLLECTIONS, "readwrite", (store) => store.delete(id));
+}
+
+/** The ids that still exist as a sound, in the same order. */
+export function cleanIds(ids: string[], existing: Set<string>): string[] {
+  return ids.filter((id) => existing.has(id));
+}
+
+/** A copy of the list with one item moved by delta places; stays inside. */
+export function moveItem<T>(items: T[], from: number, delta: number): T[] {
+  const to = from + delta;
+  if (from < 0 || from >= items.length || to < 0 || to >= items.length) return [...items];
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+/** The name of a collection, tidy and short enough for one row. */
+export function collectionName(raw: string): string {
+  const name = raw.trim().replace(/\s+/g, " ");
+  if (name.length === 0) return "";
+  return name.length > 40 ? `${name.slice(0, 39)}…` : name;
+}
+
+/** The line the player and the lock screen show for a collection. */
+export function collectionLabel(name: string): string {
+  return `Sammlung: ${name}`;
 }
 
 export function round10(value: number): number {

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { DangerAction } from "../components/Safety";
+import { CollectionsCard } from "./SoundCollections";
 import {
   MIN_CLIP_SECONDS,
   analyzeClip,
   clampTrim,
+  collectionLabel,
   formatClock,
   listSounds,
   newSoundId,
@@ -11,8 +13,17 @@ import {
   removeSound,
   round10,
   soundName,
+  type StoredCollection,
   type StoredSound,
 } from "../lib/sounds";
+
+/** What plays right now: one sound, or a collection in its order. */
+interface Queue {
+  ids: string[];
+  index: number;
+  /** "Sounds" for a single sound, "Sammlung: Name" for a collection. */
+  label: string;
+}
 
 /**
  * The sound area: short clips from the phone, played, looped and trimmed.
@@ -23,7 +34,10 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   const [sounds, setSounds] = useState<StoredSound[] | null>(null);
   const soundsRef = useRef<StoredSound[] | null>(null);
   const [openId, setOpenId] = useState("");
-  const [playing, setPlaying] = useState("");
+  const [queue, setQueueState] = useState<Queue | null>(null);
+  const queueRef = useRef<Queue | null>(null);
+  /** What to play again when the lock screen says "Play" after a stop. */
+  const lastRef = useRef<Queue | null>(null);
   const [position, setPosition] = useState(0);
   const [busyImport, setBusyImport] = useState(false);
   const [cutting, setCutting] = useState("");
@@ -32,9 +46,16 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   const urlRef = useRef("");
   const tokenRef = useRef(0);
 
+  const playing = queue ? queue.ids[queue.index] ?? "" : "";
+
   const setList = (next: StoredSound[]) => {
     soundsRef.current = next;
     setSounds(next);
+  };
+
+  const setQueue = (next: Queue | null) => {
+    queueRef.current = next;
+    setQueueState(next);
   };
 
   useEffect(() => {
@@ -66,44 +87,31 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     };
   }, []);
 
-  // While a clip plays: show the position and stop (or loop) at the trim end.
-  useEffect(() => {
-    if (!playing) return;
-    const sound = soundsRef.current?.find((item) => item.id === playing);
-    if (!sound) return;
-    const id = window.setInterval(() => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      setPosition(audio.currentTime);
-      if (audio.currentTime >= sound.end - 0.02) {
-        if (sound.loop) {
-          audio.currentTime = sound.start;
-        } else {
-          audio.pause();
-          audio.currentTime = sound.start;
-          setPosition(sound.start);
-          setPlaying("");
-        }
-      }
-    }, 50);
-    return () => window.clearInterval(id);
-  }, [playing]);
-
   const stopPlayback = () => {
     tokenRef.current += 1;
     const audio = audioRef.current;
-    if (audio) audio.pause();
-    setPlaying("");
+    const current = queueRef.current;
+    const sound = current ? soundsRef.current?.find((item) => item.id === current.ids[current.index]) : undefined;
+    if (audio) {
+      audio.pause();
+      if (sound) audio.currentTime = sound.start;
+    }
+    setPosition(sound ? sound.start : 0);
+    setQueue(null);
   };
 
-  const togglePlay = async (sound: StoredSound) => {
+  /** Loads the sound at startIndex (skipping missing ones) and plays it. */
+  const playFrom = async (ids: string[], startIndex: number, label: string) => {
     const audio = audioRef.current;
     if (!audio) return;
-    setError("");
-    if (playing === sound.id) {
+    let index = Math.max(0, startIndex);
+    while (index < ids.length && !soundsRef.current?.some((item) => item.id === ids[index])) index += 1;
+    if (index >= ids.length) {
       stopPlayback();
       return;
     }
+    const sound = soundsRef.current?.find((item) => item.id === ids[index]);
+    if (!sound) return;
     const token = ++tokenRef.current;
     try {
       audio.pause();
@@ -128,12 +136,146 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
       setPosition(sound.start);
       await audio.play();
       if (token !== tokenRef.current) return;
-      setPlaying(sound.id);
+      const next: Queue = { ids, index, label };
+      lastRef.current = next;
+      setQueue(next);
     } catch (failure) {
       if (token !== tokenRef.current) return;
-      setPlaying("");
+      queueRef.current = null;
+      setQueueState(null);
       setError(failure instanceof Error ? failure.message : "Diese Datei lässt sich nicht abspielen.");
     }
+  };
+
+  const togglePlay = (sound: StoredSound) => {
+    setError("");
+    if (playing === sound.id) {
+      stopPlayback();
+      return;
+    }
+    void playFrom([sound.id], 0, "Sounds");
+  };
+
+  /** One step forward or back inside the running collection. */
+  const skip = (delta: number) => {
+    const current = queueRef.current;
+    if (!current) return;
+    const target = current.index + delta;
+    if (target < 0) return;
+    if (target >= current.ids.length) {
+      stopPlayback();
+      return;
+    }
+    void playFrom(current.ids, target, current.label);
+  };
+
+  const resume = () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (queueRef.current) {
+      void audio.play().catch(() => undefined);
+      return;
+    }
+    const last = lastRef.current;
+    if (last) void playFrom(last.ids, last.index, last.label);
+  };
+
+  // The lock screen and Bluetooth buttons call these; a ref keeps them current.
+  const actionsRef = useRef({ resume: () => {}, stop: () => {}, next: () => {}, prev: () => {} });
+  actionsRef.current = { resume, stop: stopPlayback, next: () => skip(1), prev: () => skip(-1) };
+
+  // Play, pause, next and previous from the lock screen, the shade and Bluetooth.
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        session.setActionHandler(action, handler);
+      } catch {
+        // this device does not know that button; playing still works
+      }
+    };
+    set("play", () => actionsRef.current.resume());
+    set("pause", () => actionsRef.current.stop());
+    set("stop", () => {
+      actionsRef.current.stop();
+      lastRef.current = null;
+    });
+    set("nexttrack", () => actionsRef.current.next());
+    set("previoustrack", () => actionsRef.current.prev());
+    return () => {
+      for (const action of ["play", "pause", "stop", "nexttrack", "previoustrack"] as MediaSessionAction[]) {
+        set(action, null);
+      }
+    };
+  }, []);
+
+  const queueLabel = queue?.label ?? "";
+
+  // The line the lock screen shows for the sound that plays right now.
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    const sound = playing ? soundsRef.current?.find((item) => item.id === playing) : undefined;
+    try {
+      if (sound) {
+        session.metadata = new MediaMetadata({
+          title: sound.name,
+          artist: queueLabel || "Sounds",
+          album: "Social Media Killer",
+        });
+        session.playbackState = "playing";
+      } else {
+        session.metadata = null;
+        session.playbackState = "none";
+      }
+    } catch {
+      // the lock screen line is a bonus; playing works without it
+    }
+  }, [playing, queueLabel]);
+
+  // While a clip plays: show the position and stop (or loop/continue) at the end.
+  useEffect(() => {
+    if (!playing) return;
+    const id = window.setInterval(() => {
+      const audio = audioRef.current;
+      const current = queueRef.current;
+      if (!audio || !current) return;
+      const sound = soundsRef.current?.find((item) => item.id === current.ids[current.index]);
+      if (!sound) return;
+      setPosition(audio.currentTime);
+      if (audio.currentTime < sound.end - 0.02) return;
+      if (current.ids.length === 1) {
+        // A single sound repeats when "Wiederholen" is on, otherwise it ends.
+        if (sound.loop) {
+          audio.currentTime = sound.start;
+        } else {
+          stopPlayback();
+        }
+      } else if (current.index + 1 < current.ids.length) {
+        void playFrom(current.ids, current.index + 1, current.label);
+      } else {
+        stopPlayback();
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [playing]);
+
+  /** Plays a collection from its first sound; a second tap stops it. */
+  const playCollection = (collection: StoredCollection) => {
+    setError("");
+    const label = collectionLabel(collection.name);
+    if (queueRef.current?.label === label) {
+      stopPlayback();
+      return;
+    }
+    const known = new Set((soundsRef.current ?? []).map((item) => item.id));
+    const ids = collection.soundIds.filter((id) => known.has(id));
+    if (ids.length === 0) {
+      setError("Diese Sammlung hat noch keine Sounds.");
+      return;
+    }
+    void playFrom(ids, 0, label);
   };
 
   const patchSound = (id: string, patch: Partial<StoredSound>) => {
@@ -364,6 +506,8 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         )}
       </section>
 
+      <CollectionsCard sounds={sounds} playingLabel={queueLabel} onPlay={playCollection} />
+
       <section className="card quiet">
         <span className="label">Gut zu wissen</span>
         <p className="tiny">
@@ -371,7 +515,11 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         </p>
         <p className="tiny">
           Beim Hinzufügen wird Stille am Ende gleich abgeschnitten. Mit „Start“ und „Ende“ stellst du den Ausschnitt
-          ein. „Wiederholen“ spielt den Ausschnitt so lange, bis du auf Pause tippst.
+          ein. „Wiederholen“ spielt einen einzelnen Sound so lange, bis du auf Pause tippst. In einer Sammlung läuft
+          jeder Sound einmal, einer nach dem anderen.
+        </p>
+        <p className="tiny">
+          Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.
         </p>
       </section>
     </div>
