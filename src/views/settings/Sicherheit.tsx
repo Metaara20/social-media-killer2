@@ -157,7 +157,7 @@ export function SicherheitSection() {
             value={settings.pauseStepSeconds}
             min={0}
             max={15}
-            step={5}
+            step={2}
             suffix={settings.pauseStepSeconds === 0 ? "fest" : "Sek"}
             onChange={(pauseStepSeconds) => change({ pauseStepSeconds })}
           />
