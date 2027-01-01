@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(GuardPlugin.class);
         super.onCreate(savedInstanceState);
         handleTrainRequest(getIntent());
+        handleShare(getIntent());
         askForCamera();
     }
 
@@ -27,6 +28,17 @@ public class MainActivity extends BridgeActivity {
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleTrainRequest(intent);
+        handleShare(intent);
+    }
+
+    /** A video or sound shared from another app (e.g. TikTok) opens the sound area. */
+    private void handleShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        // The same intent comes back when Android restores the activity; take it once.
+        if (intent.getBooleanExtra("shareOffered", false)) return;
+        intent.putExtra("shareOffered", true);
+        SharedMedia.offer(this, intent);
+        GuardService.requestTab(this, "sounds");
     }
 
     private void handleTrainRequest(Intent intent) {

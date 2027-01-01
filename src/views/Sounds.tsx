@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { DangerAction } from "../components/Safety";
 import { CollectionsCard } from "./SoundCollections";
+import { isNativeApp, sharedFileUrl, takeSharedMedia } from "../lib/guard";
 import {
   MIN_CLIP_SECONDS,
   analyzeClip,
@@ -12,6 +13,7 @@ import {
   putSound,
   removeSound,
   round10,
+  sharedName,
   soundName,
   type StoredCollection,
   type StoredSound,
@@ -62,7 +64,11 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     let alive = true;
     void listSounds()
       .then((list) => {
-        if (alive) setList(list);
+        if (!alive) return;
+        // A shared clip may have landed while the list was loading.
+        const current = soundsRef.current ?? [];
+        const seen = new Set(current.map((item) => item.id));
+        setList([...current, ...list.filter((item) => !seen.has(item.id))].sort((a, b) => b.addedAt - a.addedAt));
       })
       .catch(() => {
         if (alive) {
@@ -327,6 +333,66 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     setBusyImport(false);
   };
 
+  /** Turns a video or sound shared from another app (e.g. TikTok) into a sound. */
+  const addShared = async (path: string, fileName: string, text: string) => {
+    setBusyImport(true);
+    setError("");
+    try {
+      const response = await fetch(sharedFileUrl(path));
+      if (!response.ok) throw new Error("read");
+      const blob = await response.blob();
+      const file = new File([blob], fileName || "geteilt", { type: blob.type || "application/octet-stream" });
+      const { duration, end } = await analyzeClip(file);
+      const sound: StoredSound = {
+        id: newSoundId(),
+        name: sharedName(text, fileName),
+        blob: file,
+        duration,
+        start: 0,
+        end,
+        loop: false,
+        addedAt: Date.now(),
+      };
+      await putSound(sound);
+      setList([sound, ...(soundsRef.current ?? [])].sort((a, b) => b.addedAt - a.addedAt));
+    } catch {
+      setError("Der geteilte Clip ließ sich nicht lesen. Es gehen Videos mit Ton (z. B. MP4) und Ton-Dateien.");
+    }
+    setBusyImport(false);
+  };
+
+  // A clip shared from another app (e.g. TikTok) becomes a sound and shows up here.
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let alive = true;
+    const check = async () => {
+      const shared = await takeSharedMedia();
+      if (!alive || !shared.kind || shared.kind === "none") return;
+      if (shared.kind === "link") {
+        setError(
+          "Geteilt wurde nur ein Link. Tippe in TikTok auf „Video teilen“ und wähle die App, oder lade das Video vorher herunter.",
+        );
+        return;
+      }
+      if (shared.kind !== "file" || !shared.path) {
+        setError(shared.message || "Die geteilte Datei ließ sich nicht lesen.");
+        return;
+      }
+      await addShared(shared.path, shared.name ?? "", shared.text ?? "");
+    };
+    void check();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, []);
+
   const cutSilence = async (sound: StoredSound) => {
     if (cutting) return;
     setCutting(sound.id);
@@ -385,7 +451,7 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         {sounds !== null && sounds.length === 0 && (
           <div className="empty-state">
             <b>Noch keine Sounds</b>
-            <small>Tippe auf „Sounds hinzufügen“ und wähle eine Ton-Datei vom Handy.</small>
+            <small>Tippe auf „Sounds hinzufügen“ und wähle eine Ton-Datei vom Handy, oder teile ein Video (z. B. aus TikTok) an die App.</small>
           </div>
         )}
 
@@ -517,6 +583,9 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
           Beim Hinzufügen wird Stille am Ende gleich abgeschnitten. Mit „Start“ und „Ende“ stellst du den Ausschnitt
           ein. „Wiederholen“ spielt einen einzelnen Sound so lange, bis du auf Pause tippst. In einer Sammlung läuft
           jeder Sound einmal, einer nach dem anderen.
+        </p>
+        <p className="tiny">
+          Teilst du ein Video (z. B. aus TikTok) an die App, wird der Ton daraus ein Sound. Der Ton bleibt auf dem Handy.
         </p>
         <p className="tiny">
           Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.

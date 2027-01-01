@@ -224,6 +224,7 @@ interface GuardApi {
   apps(): Promise<{ apps: { package: string; label: string }[] }>;
   debug(): Promise<GuardDebug>;
   takeOpenTab(): Promise<{ tab: string }>;
+  takeSharedMedia(): Promise<SharedMedia>;
   openLastBlocked(): Promise<void>;
   refresh(): Promise<void>;
   resetAccount(): Promise<void>;
@@ -237,6 +238,19 @@ interface GuardApi {
   reasonImage(): Promise<{ custom: boolean }>;
   pickReasonImage(): Promise<{ custom: boolean }>;
   clearReasonImage(): Promise<void>;
+}
+
+/** A file or link that another app shared into the app (e.g. a TikTok video). */
+export interface SharedMedia {
+  /** "file" for a copied file, "link" for text only, "error" when reading failed, "none" when nothing waits. */
+  kind?: string;
+  /** Where the copy sits on the phone, as a normal file path. */
+  path?: string;
+  /** The name the sharing app gave the file. */
+  name?: string;
+  /** Caption or link text that came with the share, empty when none. */
+  text?: string;
+  message?: string;
 }
 
 const Guard = registerPlugin<GuardApi>("Guard");
@@ -744,6 +758,22 @@ export async function takeOpenTab(): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/** The share waiting for the app; waits a moment while the phone copies the file. */
+export async function takeSharedMedia(): Promise<SharedMedia> {
+  if (!isNativeApp()) return { kind: "none" };
+  try {
+    const result = await Guard.takeSharedMedia();
+    return result && typeof result === "object" ? result : { kind: "none" };
+  } catch {
+    return { kind: "none" };
+  }
+}
+
+/** A link the web view may read a file on the phone from (Capacitor's file link). */
+export function sharedFileUrl(path: string): string {
+  return Capacitor.convertFileSrc(path);
 }
 
 /** Opens the app that was covered last, so training ends where the scroll stopped. */

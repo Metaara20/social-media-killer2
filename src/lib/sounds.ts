@@ -198,6 +198,19 @@ export function soundName(fileName: string): string {
   return name.length > 48 ? `${name.slice(0, 47)}…` : name;
 }
 
+/**
+ * The name for a clip that another app shared: the caption when it is text,
+ * else the file name. A bare link is no name.
+ */
+export function sharedName(text: string, fileName: string): string {
+  const line = text
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find((part) => part.length > 0) ?? "";
+  const caption = /^https?:\/\//i.test(line) ? "" : line;
+  return soundName(caption || fileName || "Geteilt");
+}
+
 export function newSoundId(): string {
   const cryptoApi = globalThis.crypto as Crypto | undefined;
   if (cryptoApi && typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();

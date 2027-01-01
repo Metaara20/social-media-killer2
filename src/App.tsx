@@ -266,15 +266,19 @@ export default function App() {
     };
   }, [native, today, ledgerPing]);
 
-  // "Trainieren" on the lock screen opens the camera right away.
+  // "Trainieren" on the lock screen opens the camera right away; a shared clip
+  // opens the sound area.
   useEffect(() => {
     if (!native) return;
     let cancelled = false;
     const check = async () => {
       const request = await takeOpenTab();
-      if (cancelled || request !== "train") return;
-      setTab("train");
-      setCameraRequest((count) => count + 1);
+      if (cancelled) return;
+      if (request === "sounds") setTab("sounds");
+      if (request === "train") {
+        setTab("train");
+        setCameraRequest((count) => count + 1);
+      }
     };
     void check();
     const id = setInterval(() => void check(), 2000);

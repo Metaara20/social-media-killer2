@@ -549,6 +549,12 @@ public class GuardPlugin extends Plugin {
         call.resolve(result);
     }
 
+    /** A video or sound shared into the app, e.g. from TikTok via "Share". */
+    @PluginMethod
+    public void takeSharedMedia(PluginCall call) {
+        call.resolve(SharedMedia.take());
+    }
+
 
     /** "15 Min borgen" from the app itself, with the same debt limit as the lock screen. */
     @PluginMethod

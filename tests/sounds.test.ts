@@ -11,6 +11,7 @@ import {
   formatClock,
   moveItem,
   round10,
+  sharedName,
   soundName,
 } from "../src/lib/sounds";
 
@@ -125,5 +126,18 @@ describe("collectionName", () => {
 describe("collectionLabel", () => {
   test("marks the lock screen line as a collection", () => {
     expect(collectionLabel("Regen")).toBe("Sammlung: Regen");
+  });
+});
+
+describe("sharedName", () => {
+  test("takes the caption as the name and the file name as fallback", () => {
+    expect(sharedName("Mein Clip #fyp", "video.mp4")).toBe("Mein Clip #fyp");
+    expect(sharedName("", "video.mp4")).toBe("video");
+    expect(sharedName("   \n", "video.mp4")).toBe("video");
+  });
+
+  test("does not use a bare link as the name", () => {
+    expect(sharedName("https://www.tiktok.com/@x/video/1", "video.mp4")).toBe("video");
+    expect(sharedName("", "")).toBe("Geteilt");
   });
 });
