@@ -263,7 +263,7 @@ public class GuardPlugin extends Plugin {
                 pauseBaseSeconds == null ? 10 : pauseBaseSeconds,
                 pauseStepSeconds == null ? 5 : pauseStepSeconds,
                 pauseMaxSeconds == null ? 60 : pauseMaxSeconds,
-                pauseResetMinutes == null ? 60 : pauseResetMinutes,
+                pauseResetMinutes == null ? 30 : pauseResetMinutes,
                 pauseSkipMinutes == null ? 5 : pauseSkipMinutes,
                 quietEnabled != null && quietEnabled,
                 quietStart == null ? 23 : quietStart,

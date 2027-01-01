@@ -54,6 +54,9 @@ export function BreathBreak() {
         resetMinutes: settings.pauseResetMinutes,
       },
     });
+    // A reset must stick: the next "Weiterschauen" counts from the stage
+    // this pause really used, not from the old one.
+    stage.current = { ...stage.current, stage: plan.stage };
     setSeconds(plan.seconds);
     setStartedAt(Date.now());
     setNow(Date.now());

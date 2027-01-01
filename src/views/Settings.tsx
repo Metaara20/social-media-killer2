@@ -241,6 +241,9 @@ function PinSection({
   );
 }
 
+/** Gmail is left out for now: the Google card and its mail controls stay hidden. */
+const SHOW_GOOGLE_CARD = false;
+
 export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const state = useApp();
   const [section, setSection] = useState<SectionId | null>(null);
@@ -1295,6 +1298,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                 </p>
               </section>
 
+              {SHOW_GOOGLE_CARD && (
               <section className="card">
                 <span className="label">Google</span>
                 {!gmailConfigured() ? (
@@ -1403,6 +1407,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   verschiebt nur in den Papierkorb.
                 </p>
               </section>
+              )}
 
               <section className="card">
                 <span className="label">Android-Wächter</span>

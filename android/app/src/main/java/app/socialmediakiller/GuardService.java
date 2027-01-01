@@ -1688,7 +1688,8 @@ public class GuardService extends Service {
         // The old tick rebuilt the lock screen over the vocabulary card every
         // two seconds, which looked like the card closing itself.
         if (!entered && isAnswerScreen(overlayKind)) {
-            touchBreathUse();
+            // The person is answering a card, not using the app: the reset
+            // clock must keep running while the gate or a pause is open.
             dbgOverlay = overlayKind;
             return;
         }
@@ -1825,11 +1826,17 @@ public class GuardService extends Service {
         int stage = Math.max(0, store.getInt("breathStage", 0));
         long lastEnd = Math.max(0L, store.getLong("breathLastEnd", 0L));
         String lastDay = normalizeDay(store.getString("breathLastDay", ""));
-        int resetMinutes = Math.max(15, Math.min(240, store.getInt("pauseResetMinutes", 60)));
+        int resetMinutes = Math.max(15, Math.min(240, store.getInt("pauseResetMinutes", 30)));
+        // A reset is written back at once. Otherwise the old stage comes back
+        // as soon as a watched app moves the reset clock again: the gate is
+        // shown with the base, the next tick refreshes breathLastEnd, and the
+        // long pause from the last visit returns (morning short, evening 30 s).
         if (!lastDay.isEmpty() && !lastDay.equals(dayKey())) {
             stage = 0;
+            store.edit().putInt("breathStage", 0).putString("breathLastDay", dayKey()).apply();
         } else if (lastEnd > 0 && now - lastEnd >= resetMinutes * 60_000L) {
             stage = 0;
+            store.edit().putInt("breathStage", 0).apply();
         }
         int step = Math.max(0, store.getInt("pauseStepSeconds", 5));
         int base = "open".equals(kind)

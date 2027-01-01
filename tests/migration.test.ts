@@ -10,7 +10,7 @@ describe("an old store becomes the new pause model", () => {
     expect(state.settings.pauseMaxSeconds).toBe(30);
     expect(state.settings.pauseBaseSeconds).toBe(10);
     expect(state.settings.pauseStepSeconds).toBe(5);
-    expect(state.settings.pauseResetMinutes).toBe(60);
+    expect(state.settings.pauseResetMinutes).toBe(30);
   });
 
   test("\"no growing\" becomes a step of zero", () => {

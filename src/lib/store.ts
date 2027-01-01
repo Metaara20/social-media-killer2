@@ -43,7 +43,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pauseBaseSeconds: 10,
   pauseStepSeconds: 5,
   pauseMaxSeconds: 60,
-  pauseResetMinutes: 60,
+  pauseResetMinutes: 30,
   pauseSkipMinutes: 5,
   intentLimit: true,
   quietEnabled: true,

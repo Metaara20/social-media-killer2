@@ -26,7 +26,7 @@ export const BREATH_BASE_DEFAULT = 10;
 /** First opening pause, in seconds. */
 export const BREATH_OPEN_DEFAULT = 5;
 /** A break this long (minutes) resets the stage. */
-export const BREATH_RESET_DEFAULT = 60;
+export const BREATH_RESET_DEFAULT = 30;
 /** One breath: four seconds in, six seconds out. */
 export const BREATH_INHALE_SECONDS = 4;
 export const BREATH_EXHALE_SECONDS = 6;

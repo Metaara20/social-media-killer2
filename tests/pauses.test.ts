@@ -60,14 +60,14 @@ describe("when the stage resets", () => {
     expect(result.reset).toBe(false);
   });
 
-  test("no reset even after 59 minutes", () => {
-    const result = plan({ state: { stage: 3, lastEnd: at - minutes(59), lastDay: "2026-12-09" } });
+  test("no reset one minute before the window ends", () => {
+    const result = plan({ state: { stage: 3, lastEnd: at - minutes(29), lastDay: "2026-12-09" } });
     expect(result.reset).toBe(false);
     expect(result.seconds).toBe(25);
   });
 
   test("a break of at least resetMinutes starts at the base again", () => {
-    const result = plan({ state: { stage: 3, lastEnd: at - minutes(60), lastDay: "2026-12-09" } });
+    const result = plan({ state: { stage: 3, lastEnd: at - minutes(30), lastDay: "2026-12-09" } });
     expect(result.reset).toBe(true);
     expect(result.resetReason).toBe("pause");
     expect(result.stage).toBe(0);
