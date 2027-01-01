@@ -614,8 +614,9 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
           jeder Sound einmal, einer nach dem anderen.
         </p>
         <p className="tiny">
-          Teilst du ein Video oder einen TikTok-Link an die App, wird der Sound daraus auf dem Handy gespeichert. Danach
-          geht er auch ohne Internet. Bei einem TikTok-Link geht der Link an den Dienst tikwm.com, der den Sound holt.
+          Teilst du ein Video oder einen TikTok-Link an die App, wird der Sound daraus auf dem Handy gespeichert. Bei einem
+          TikTok-Link nimmt die App die Version ohne TikTok-Zeichen und behält nur den Ton. Dafür geht der Link an den
+          Dienst tikwm.com. Danach geht der Sound auch ohne Internet.
         </p>
         <p className="tiny">
           Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.

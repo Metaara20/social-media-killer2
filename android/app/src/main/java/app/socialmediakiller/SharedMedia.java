@@ -151,12 +151,14 @@ public final class SharedMedia {
             JSONObject info = data.optJSONObject("music_info");
             String title = str(info, "title");
             String caption = str(data, "title");
+            // The video without the TikTok sign comes first; its sound is what stays.
+            // The music track is only the fallback when no video link came back.
+            String video = absolute(str(data, "play"));
+            if (video.isEmpty()) video = absolute(str(data, "hdplay"));
             String music = absolute(str(data, "music"));
             if (music.isEmpty()) music = absolute(str(info, "play"));
-            String video = absolute(str(data, "hdplay"));
-            if (video.isEmpty()) video = absolute(str(data, "play"));
-            boolean audio = !music.isEmpty();
-            String source = audio ? music : video;
+            boolean audio = video.isEmpty() && !music.isEmpty();
+            String source = video.isEmpty() ? music : video;
             if (source.isEmpty()) return error("Zu diesem TikTok gibt es keinen Sound.");
 
             File dir = new File(context.getApplicationContext().getCacheDir(), FOLDER);
