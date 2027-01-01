@@ -200,6 +200,31 @@ export function childDatabaseIds(blocks: unknown[]): string[] {
   return ids;
 }
 
+/** Like childDatabaseIds, but also looks into nested blocks (columns, toggles). */
+async function collectDatabaseIds(
+  blocks: unknown[],
+  request: NotionRequest,
+  depth: number,
+  budget: { left: number },
+): Promise<string[]> {
+  const ids = childDatabaseIds(blocks);
+  if (depth <= 0) return ids;
+  for (const raw of blocks) {
+    const block = raw as { id?: string; type?: string; has_children?: boolean } | null;
+    if (!block || !block.has_children || typeof block.id !== "string" || !block.id) continue;
+    if (block.type === "child_page" || block.type === "child_database") continue;
+    if (budget.left <= 0) break;
+    budget.left -= 1;
+    try {
+      const kids = await fetchBlockChildren(block.id, request);
+      ids.push(...(await collectDatabaseIds(kids, request, depth - 1, budget)));
+    } catch {
+      // a block we cannot read is simply skipped
+    }
+  }
+  return ids;
+}
+
 /** One calm line about a database: its title and its columns with types. */
 async function databaseDiag(dbId: string, request: NotionRequest): Promise<string> {
   try {
@@ -556,7 +581,9 @@ export async function refreshDailyPlan(options: PlanRefreshOptions = {}): Promis
       }
       const parts = [`Seite: ${[...types].map(([type, count]) => `${type}×${count}`).join(", ") || "leer"}`];
       // A page like a habit tracker holds its rows in an embedded database.
-      for (const dbId of childDatabaseIds(blocks)) {
+      const dbIds = await collectDatabaseIds(blocks, request, 2, { left: 15 });
+      if (dbIds.length === 0) parts.push("keine eingebettete Datenbank gefunden");
+      for (const dbId of dbIds) {
         parts.push(await databaseDiag(dbId, request));
         try {
           items.push(...(await fetchDatabaseTasks(dbId, wanted, request)));

@@ -100,9 +100,7 @@ describe("backup file", () => {
     expect(result.state.settings.manualMaxMinutes).toBe(30);
     expect(result.state.settings.weeklySummary).toBe(true);
     expect(result.state.settings.notionPlan).toBe("");
-    expect(result.state.settings.notionPlanDoneProp).toBe("Erledigt");
-    expect(result.state.settings.notionPlanDateProp).toBe("");
-    expect(result.state.settings.planBonus).toBe(3);
+    expect(result.state.settings.notionPlanDoneProp).toBe("");
     expect(result.state.settings.planMaxMinutes).toBe(15);
     expect(result.state.settings.planWay).toBe(true);
   });

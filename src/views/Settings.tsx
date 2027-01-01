@@ -360,8 +360,9 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
 
   const savePlan = () => {
     const nextSource = planSource.trim();
-    const nextDone = planDone.trim() || "Erledigt";
+    const nextDone = planDone.trim() === "Erledigt" ? "" : planDone.trim();
     const nextDate = planDate.trim();
+    setPlanDone(nextDone);
     updateSettings({ notionPlan: nextSource, notionPlanDoneProp: nextDone, notionPlanDateProp: nextDate });
     if (!nextSource) {
       clearPlanCache();
@@ -1690,6 +1691,10 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                     return `${cache.items.length} Punkte, Stand ${new Date(cache.fetchedAt).toLocaleString()}`;
                   })()}
                 </p>
+                {(() => {
+                  const diag = readPlanCache()?.diag;
+                  return diag ? <p className="tiny">Gelesen: {diag}</p> : null;
+                })()}
 
                 <Toggle
                   label="Aufgabe aus Notion unter „Zeit zurückholen“ anbieten"

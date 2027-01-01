@@ -89,7 +89,7 @@ export const DEFAULT_SETTINGS: Settings = {
   weeklySummary: true,
   weeklySummaryHour: 19,
   notionPlan: "",
-  notionPlanDoneProp: "Erledigt",
+  notionPlanDoneProp: "",
   notionPlanDateProp: "",
   planBonus: 3,
   planMaxMinutes: 15,
@@ -386,7 +386,7 @@ export function parseState(raw: string | null): AppState {
         notionPlanDoneProp:
           typeof (settings as { notionPlanDoneProp?: unknown }).notionPlanDoneProp === "string"
             ? (settings as { notionPlanDoneProp: string }).notionPlanDoneProp.slice(0, 80)
-            : "Erledigt",
+            : "",
         notionPlanDateProp:
           typeof (settings as { notionPlanDateProp?: unknown }).notionPlanDateProp === "string"
             ? (settings as { notionPlanDateProp: string }).notionPlanDateProp.slice(0, 80)
