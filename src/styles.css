@@ -4612,3 +4612,82 @@ html[data-app-hidden="true"] *::after {
   margin-top: 2px;
   color: var(--lime, #c8fa4b);
 }
+
+/* ---------------------------------------------------------- Daily Plan */
+.plan-list {
+  list-style: none;
+  margin: var(--s2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s2);
+}
+
+.plan-todo label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg-1);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, opacity 0.25s ease, transform 0.15s ease;
+}
+
+.plan-todo label:active {
+  transform: scale(0.985);
+}
+
+.plan-todo input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--lime);
+}
+
+.plan-todo span {
+  position: relative;
+  color: var(--ink);
+  transition: color 0.25s ease;
+}
+
+/* A line grows through the text once the item is ticked. */
+.plan-todo span::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 55%;
+  height: 1.5px;
+  background: var(--muted);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.28s ease;
+}
+
+.plan-todo.done label {
+  opacity: 0.55;
+  border-color: transparent;
+  background: var(--bg-0);
+  cursor: default;
+}
+
+.plan-todo.done span {
+  color: var(--muted);
+}
+
+.plan-todo.done span::after {
+  transform: scaleX(1);
+}
+
+.plan-heading {
+  color: var(--ink-2);
+  padding: 4px 2px 0;
+}
+
+.plan-text {
+  color: var(--muted);
+  font-size: var(--fs-13);
+  padding: 0 2px;
+}
