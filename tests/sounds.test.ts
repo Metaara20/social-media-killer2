@@ -13,6 +13,7 @@ import {
   round10,
   sharedName,
   soundName,
+  tiktokLink,
 } from "../src/lib/sounds";
 
 /** A one-channel signal of `seconds` at 1000 samples per second. */
@@ -139,5 +140,21 @@ describe("sharedName", () => {
   test("does not use a bare link as the name", () => {
     expect(sharedName("https://www.tiktok.com/@x/video/1", "video.mp4")).toBe("video");
     expect(sharedName("", "")).toBe("Geteilt");
+  });
+
+  test("cuts the link out of the caption", () => {
+    expect(sharedName("Schau mal https://vm.tiktok.com/ZM123/ #fyp", "original sound")).toBe("Schau mal #fyp");
+  });
+});
+
+describe("tiktokLink", () => {
+  test("finds a TikTok link in shared text", () => {
+    expect(tiktokLink("Schau mal: https://vm.tiktok.com/ZM123/!")).toBe("https://vm.tiktok.com/ZM123/");
+    expect(tiktokLink("https://www.tiktok.com/@x/video/1")).toBe("https://www.tiktok.com/@x/video/1");
+  });
+
+  test("ignores other links and plain text", () => {
+    expect(tiktokLink("https://example.com/tiktok.com")).toBe("");
+    expect(tiktokLink("kein Link")).toBe("");
   });
 });

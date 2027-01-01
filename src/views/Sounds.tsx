@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { DangerAction } from "../components/Safety";
 import { CollectionsCard } from "./SoundCollections";
-import { isNativeApp, sharedFileUrl, takeSharedMedia } from "../lib/guard";
+import { downloadTikTokSound, isNativeApp, sharedFileUrl, takeSharedMedia } from "../lib/guard";
 import {
   MIN_CLIP_SECONDS,
   analyzeClip,
@@ -10,11 +10,13 @@ import {
   formatClock,
   listSounds,
   newSoundId,
+  probeDuration,
   putSound,
   removeSound,
   round10,
   sharedName,
   soundName,
+  tiktokLink,
   type StoredCollection,
   type StoredSound,
 } from "../lib/sounds";
@@ -42,6 +44,8 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   const lastRef = useRef<Queue | null>(null);
   const [position, setPosition] = useState(0);
   const [busyImport, setBusyImport] = useState(false);
+  /** What the share side says right now, e.g. while a TikTok sound loads. */
+  const [note, setNote] = useState("");
   const [cutting, setCutting] = useState("");
   const [error, setError] = useState("");
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -342,7 +346,17 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
       if (!response.ok) throw new Error("read");
       const blob = await response.blob();
       const file = new File([blob], fileName || "geteilt", { type: blob.type || "application/octet-stream" });
-      const { duration, end } = await analyzeClip(file);
+      let duration = 0;
+      let end = 0;
+      try {
+        const clip = await analyzeClip(file);
+        duration = clip.duration;
+        end = clip.end;
+      } catch {
+        // A video's audio may not decode here, but the player still knows its length.
+        duration = await probeDuration(file);
+        end = duration;
+      }
       const sound: StoredSound = {
         id: newSoundId(),
         name: sharedName(text, fileName),
@@ -355,10 +369,12 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
       };
       await putSound(sound);
       setList([sound, ...(soundsRef.current ?? [])].sort((a, b) => b.addedAt - a.addedAt));
+      setOpenId(sound.id);
     } catch {
       setError("Der geteilte Clip ließ sich nicht lesen. Es gehen Videos mit Ton (z. B. MP4) und Ton-Dateien.");
     }
     setBusyImport(false);
+    setNote("");
   };
 
   // A clip shared from another app (e.g. TikTok) becomes a sound and shows up here.
@@ -369,9 +385,21 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
       const shared = await takeSharedMedia();
       if (!alive || !shared.kind || shared.kind === "none") return;
       if (shared.kind === "link") {
-        setError(
-          "Geteilt wurde nur ein Link. Tippe in TikTok auf „Video teilen“ und wähle die App, oder lade das Video vorher herunter.",
-        );
+        const text = (shared.text ?? "").trim();
+        if (!tiktokLink(text)) {
+          setError("Geteilt wurde nur ein Link. Es gehen TikTok-Links oder Videos und Ton-Dateien.");
+          return;
+        }
+        setNote("Der TikTok-Sound wird geladen …");
+        setError("");
+        const got = await downloadTikTokSound(text);
+        if (!alive) return;
+        if (got.kind !== "file" || !got.path) {
+          setNote("");
+          setError(got.message || "Der TikTok-Sound ließ sich nicht laden.");
+          return;
+        }
+        await addShared(got.path, got.name ?? "", got.text ?? "");
         return;
       }
       if (shared.kind !== "file" || !shared.path) {
@@ -444,6 +472,7 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
             }}
           />
         </label>
+        {note && <p className="tiny">{note}</p>}
         {error && <p className="tiny neg">{error}</p>}
 
         {sounds === null && <p className="tiny">Wird geladen …</p>}
@@ -585,7 +614,8 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
           jeder Sound einmal, einer nach dem anderen.
         </p>
         <p className="tiny">
-          Teilst du ein Video (z. B. aus TikTok) an die App, wird der Ton daraus ein Sound. Der Ton bleibt auf dem Handy.
+          Teilst du ein Video oder einen TikTok-Link an die App, wird der Sound daraus auf dem Handy gespeichert. Danach
+          geht er auch ohne Internet. Bei einem TikTok-Link geht der Link an den Dienst tikwm.com, der den Sound holt.
         </p>
         <p className="tiny">
           Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.

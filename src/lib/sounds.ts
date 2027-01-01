@@ -199,16 +199,62 @@ export function soundName(fileName: string): string {
 }
 
 /**
- * The name for a clip that another app shared: the caption when it is text,
- * else the file name. A bare link is no name.
+ * The name for a clip that another app shared: the caption with links cut
+ * out, else the file or sound name. A bare link is no name.
  */
 export function sharedName(text: string, fileName: string): string {
-  const line = text
-    .split(/\r?\n/)
-    .map((part) => part.trim())
-    .find((part) => part.length > 0) ?? "";
-  const caption = /^https?:\/\//i.test(line) ? "" : line;
-  return soundName(caption || fileName || "Geteilt");
+  const line =
+    text
+      .split(/\r?\n/)
+      .map((part) => part.replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ").trim())
+      .find((part) => part.length > 0) ?? "";
+  return soundName(line || fileName || "Geteilt");
+}
+
+/** The first TikTok link inside shared text, or "" when there is none. */
+export function tiktokLink(text: string): string {
+  const links = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
+  for (const raw of links) {
+    const link = raw.replace(/[),.;!?]+$/, "");
+    try {
+      const host = new URL(link).hostname.toLowerCase();
+      if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return link;
+    } catch {
+      // not a readable link
+    }
+  }
+  return "";
+}
+
+/**
+ * The length of a sound or video file the player can open, without decoding
+ * it. Used for videos whose audio the decoder does not take.
+ */
+export function probeDuration(blob: Blob): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    if (typeof Audio === "undefined" || typeof URL === "undefined") {
+      reject(new Error("kein Player"));
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio();
+    const clean = () => {
+      audio.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+    audio.preload = "metadata";
+    audio.addEventListener("loadedmetadata", () => {
+      const duration = round10(audio.duration);
+      clean();
+      if (duration > 0) resolve(duration);
+      else reject(new Error("keine Länge"));
+    });
+    audio.addEventListener("error", () => {
+      clean();
+      reject(new Error("nicht lesbar"));
+    });
+    audio.src = url;
+  });
 }
 
 export function newSoundId(): string {

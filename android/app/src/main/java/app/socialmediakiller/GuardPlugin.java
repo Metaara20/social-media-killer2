@@ -555,6 +555,13 @@ public class GuardPlugin extends Plugin {
         call.resolve(SharedMedia.take());
     }
 
+    /** Downloads the sound of a shared TikTok link onto the phone. */
+    @PluginMethod
+    public void downloadTikTokSound(PluginCall call) {
+        String text = call.getString("text", "");
+        call.resolve(SharedMedia.downloadTikTokSound(getContext(), text));
+    }
+
 
     /** "15 Min borgen" from the app itself, with the same debt limit as the lock screen. */
     @PluginMethod

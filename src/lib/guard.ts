@@ -225,6 +225,7 @@ interface GuardApi {
   debug(): Promise<GuardDebug>;
   takeOpenTab(): Promise<{ tab: string }>;
   takeSharedMedia(): Promise<SharedMedia>;
+  downloadTikTokSound(options: { text: string }): Promise<SharedMedia>;
   openLastBlocked(): Promise<void>;
   refresh(): Promise<void>;
   resetAccount(): Promise<void>;
@@ -768,6 +769,17 @@ export async function takeSharedMedia(): Promise<SharedMedia> {
     return result && typeof result === "object" ? result : { kind: "none" };
   } catch {
     return { kind: "none" };
+  }
+}
+
+/** Downloads the sound of a shared TikTok link onto the phone. */
+export async function downloadTikTokSound(text: string): Promise<SharedMedia> {
+  if (!isNativeApp()) return { kind: "error", message: "Das geht nur in der Android-App." };
+  try {
+    const result = await Guard.downloadTikTokSound({ text });
+    return result && typeof result === "object" ? result : { kind: "error" };
+  } catch {
+    return { kind: "error", message: "Der TikTok-Sound ließ sich nicht laden." };
   }
 }
 
