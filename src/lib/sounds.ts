@@ -1,0 +1,149 @@
+/**
+ * Short sound clips on the device: stored in IndexedDB, trimmed and played
+ * locally. Nothing leaves the phone. No clip is sent anywhere.
+ */
+
+export interface StoredSound {
+  id: string;
+  name: string;
+  blob: Blob;
+  /** Full length of the file in seconds. */
+  duration: number;
+  /** Trim start in seconds. */
+  start: number;
+  /** Trim end in seconds. */
+  end: number;
+  /** Repeat from start when the end is reached. */
+  loop: boolean;
+  addedAt: number;
+}
+
+/** The shortest piece a trim may leave, in seconds. */
+export const MIN_CLIP_SECONDS = 0.3;
+/** A small rest after the last sound stays, in seconds. */
+export const SILENCE_TAIL_SECONDS = 0.05;
+/** Samples quieter than this (of 1.0) count as silence. */
+export const SILENCE_LEVEL = 0.015;
+
+const DB_NAME = "smk-sounds";
+const STORE = "sounds";
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE)) {
+        request.result.createObjectStore(STORE, { keyPath: "id" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Speicher nicht verfügbar."));
+  });
+}
+
+function run<T>(mode: IDBTransactionMode, act: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return openDb().then(
+    (db) =>
+      new Promise<T>((resolve, reject) => {
+        const transaction = db.transaction(STORE, mode);
+        const request = act(transaction.objectStore(STORE));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error ?? new Error("Speicher nicht verfügbar."));
+      }),
+  );
+}
+
+export async function listSounds(): Promise<StoredSound[]> {
+  const all = await run<StoredSound[]>("readonly", (store) => store.getAll());
+  return all.sort((a, b) => b.addedAt - a.addedAt);
+}
+
+export async function putSound(sound: StoredSound): Promise<void> {
+  await run("readwrite", (store) => store.put(sound));
+}
+
+export async function removeSound(id: string): Promise<void> {
+  await run("readwrite", (store) => store.delete(id));
+}
+
+export function round10(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/**
+ * The last moment that still has sound, in seconds. Every channel is checked;
+ * the loudest moment wins. Returns 0 when the whole clip is quiet.
+ */
+export function audibleEnd(channels: Float32Array[], sampleRate: number, level = SILENCE_LEVEL): number {
+  if (sampleRate <= 0) return 0;
+  let last = -1;
+  for (const data of channels) {
+    for (let index = data.length - 1; index > last; index--) {
+      if (Math.abs(data[index]) > level) {
+        last = index;
+        break;
+      }
+    }
+  }
+  return last < 0 ? 0 : last / sampleRate;
+}
+
+/** The end after cutting silence at the tail. A fully quiet clip keeps its length. */
+export function autoEnd(duration: number, channels: Float32Array[], sampleRate: number, level = SILENCE_LEVEL): number {
+  const last = audibleEnd(channels, sampleRate, level);
+  if (last <= 0) return round10(duration);
+  return round10(Math.min(duration, last + SILENCE_TAIL_SECONDS));
+}
+
+/** Keeps start and end inside the clip and at least MIN_CLIP_SECONDS apart. */
+export function clampTrim(start: number, end: number, duration: number): { start: number; end: number } {
+  const maxStart = Math.max(0, duration - MIN_CLIP_SECONDS);
+  const safeStart = Math.min(Math.max(0, round10(start)), round10(maxStart));
+  const safeEnd = Math.min(Math.max(round10(safeStart + MIN_CLIP_SECONDS), round10(end)), round10(duration));
+  return { start: safeStart, end: Math.max(safeEnd, round10(Math.min(duration, safeStart + MIN_CLIP_SECONDS))) };
+}
+
+/** "0:03,4" — minutes and seconds with one decimal. */
+export function formatClock(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const tenths = Math.round(safe * 10);
+  const minutes = Math.floor(tenths / 600);
+  const rest = tenths - minutes * 600;
+  const whole = Math.floor(rest / 10);
+  const tenth = rest % 10;
+  return `${minutes}:${String(whole).padStart(2, "0")},${tenth}`;
+}
+
+/**
+ * Reads a file to get its length and its audible end (silence at the tail is
+ * cut). Throws when the file is no audio the device can read.
+ */
+export async function analyzeClip(file: Blob): Promise<{ duration: number; end: number }> {
+  const Ctor: typeof AudioContext | undefined =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) throw new Error("Ton geht auf diesem Gerät nicht.");
+  const context = new Ctor();
+  try {
+    const buffer = await context.decodeAudioData(await file.arrayBuffer());
+    const channels: Float32Array[] = [];
+    for (let index = 0; index < buffer.numberOfChannels; index++) channels.push(buffer.getChannelData(index));
+    const duration = round10(buffer.duration);
+    return { duration, end: autoEnd(duration, channels, buffer.sampleRate) };
+  } finally {
+    void context.close().catch(() => undefined);
+  }
+}
+
+/** The file name without its extension, short enough for one row. */
+export function soundName(fileName: string): string {
+  const base = fileName.replace(/\.[^.]+$/, "").trim();
+  const name = base.length > 0 ? base : "Sound";
+  return name.length > 48 ? `${name.slice(0, 47)}…` : name;
+}
+
+export function newSoundId(): string {
+  const cryptoApi = globalThis.crypto as Crypto | undefined;
+  if (cryptoApi && typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}

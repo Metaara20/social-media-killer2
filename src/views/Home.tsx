@@ -40,12 +40,14 @@ export function HomeView({
   onLearn,
   onStats,
   onTasks,
+  onSounds,
 }: {
   onTrain: () => void;
   onBorrowed?: () => void;
   onLearn?: () => void;
   onStats?: () => void;
   onTasks?: () => void;
+  onSounds?: () => void;
 }) {
   const state = useApp();
   const day = todayOf(state);
@@ -267,6 +269,9 @@ export function HomeView({
             To-Do-Aufgaben
           </button>
         )}
+        <button className="btn ghost home-sounds" onClick={() => onSounds?.()}>
+          Sounds
+        </button>
       </div>
 
       {settings.goalEnabled && (

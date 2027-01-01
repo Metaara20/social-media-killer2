@@ -1,0 +1,89 @@
+import { describe, expect, test } from "bun:test";
+import {
+  MIN_CLIP_SECONDS,
+  SILENCE_TAIL_SECONDS,
+  audibleEnd,
+  autoEnd,
+  clampTrim,
+  formatClock,
+  round10,
+  soundName,
+} from "../src/lib/sounds";
+
+/** A one-channel signal of `seconds` at 1000 samples per second. */
+function tone(seconds: number, audibleUntil: number, level = 0.5, sampleRate = 1000): Float32Array {
+  const data = new Float32Array(Math.round(seconds * sampleRate));
+  for (let index = 0; index < data.length; index++) {
+    if (index / sampleRate < audibleUntil) data[index] = level;
+  }
+  return data;
+}
+
+describe("audibleEnd", () => {
+  test("finds the last loud sample and ignores silence at the tail", () => {
+    // 2 seconds of sound, then 1.5 seconds of silence.
+    const end = audibleEnd([tone(3.5, 2)], 1000);
+    expect(end).toBeCloseTo(2, 2);
+  });
+
+  test("checks every channel and takes the loudest", () => {
+    const left = tone(2, 0.5);
+    const right = tone(2, 1.4);
+    expect(audibleEnd([left, right], 1000)).toBeCloseTo(1.4, 2);
+  });
+
+  test("a fully quiet clip has no audible end", () => {
+    expect(audibleEnd([tone(2, 0)], 1000)).toBe(0);
+    expect(audibleEnd([], 1000)).toBe(0);
+  });
+});
+
+describe("autoEnd", () => {
+  test("leaves a small tail after the last sound", () => {
+    // Audible samples end just before 2.0 s; the small tail rounds to 2.0 s.
+    expect(autoEnd(3.5, [tone(3.5, 2)], 1000)).toBe(2);
+    // A short clip with a very silent tail keeps what the tail allows.
+    expect(autoEnd(2.5, [tone(2.5, 0.25)], 1000)).toBe(round10(0.249 + SILENCE_TAIL_SECONDS));
+  });
+
+  test("keeps the full length when the clip is quiet to the end", () => {
+    expect(autoEnd(3.5, [tone(3.5, 3.5)], 1000)).toBe(3.5);
+    expect(autoEnd(2, [tone(2, 0)], 1000)).toBe(2);
+  });
+});
+
+describe("clampTrim", () => {
+  test("keeps a valid trim as it is", () => {
+    expect(clampTrim(1.2, 4.8, 6)).toEqual({ start: 1.2, end: 4.8 });
+  });
+
+  test("start never passes the end and the other way round", () => {
+    const pushed = clampTrim(5, 2, 6);
+    expect(pushed.end - pushed.start).toBeCloseTo(MIN_CLIP_SECONDS, 1);
+    const short = clampTrim(1, 1.05, 6);
+    expect(short.end - short.start).toBeCloseTo(MIN_CLIP_SECONDS, 1);
+  });
+
+  test("stays inside the clip", () => {
+    expect(clampTrim(-2, 99, 6)).toEqual({ start: 0, end: 6 });
+  });
+});
+
+describe("formatClock", () => {
+  test("shows minutes, seconds and one decimal", () => {
+    expect(formatClock(0)).toBe("0:00,0");
+    expect(formatClock(3.4)).toBe("0:03,4");
+    expect(formatClock(65)).toBe("1:05,0");
+    expect(formatClock(59.96)).toBe("1:00,0");
+    expect(formatClock(-1)).toBe("0:00,0");
+  });
+});
+
+describe("soundName", () => {
+  test("drops the extension and shortens very long names", () => {
+    expect(soundName("Regen.mp3")).toBe("Regen");
+    expect(soundName("mein lied.final.wav")).toBe("mein lied.final");
+    expect(soundName(".mp3")).toBe("Sound");
+    expect(soundName("x".repeat(80)).length).toBe(48);
+  });
+});

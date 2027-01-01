@@ -5,6 +5,7 @@ import { StatsView } from "./views/Stats";
 import { SettingsView } from "./views/Settings";
 import { LearnView } from "./views/Learn";
 import { TasksView } from "./views/Tasks";
+import { SoundsView } from "./views/Sounds";
 import { VI_ITEMS } from "./data/vi";
 import { buildDayPlan, vocabAlternative } from "./lib/learn";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
@@ -37,7 +38,7 @@ import {
 } from "./lib/guard";
 import { markPinPromptSeen, pinPromptSeen, shouldOfferPin } from "./lib/safety";
 
-type Tab = "home" | "train" | "stats" | "settings" | "learn" | "tasks";
+type Tab = "home" | "train" | "stats" | "settings" | "learn" | "tasks" | "sounds";
 
 interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -342,9 +343,11 @@ export default function App() {
             onLearn={() => setTab("learn")}
             onStats={() => setTab("stats")}
             onTasks={() => setTab("tasks")}
+            onSounds={() => setTab("sounds")}
           />
         )}
         {tab === "tasks" && <TasksView onBack={() => setTab("home")} />}
+        {tab === "sounds" && <SoundsView onBack={() => setTab("home")} />}
         {tab === "learn" && (
           <LearnView onBack={() => setTab("home")} onOpenSettings={() => setTab("settings")} />
         )}
