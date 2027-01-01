@@ -44,6 +44,8 @@ export interface PlanCache {
   /** Local day of the fetch. */
   day: string;
   items: PlanItem[];
+  /** Short diagnostic text: what was read and found (temporary, helps setup). */
+  diag?: string;
 }
 
 export interface PlanSource {
@@ -179,15 +181,41 @@ export async function fetchPageItems(pageId: string, request: NotionRequest): Pr
   return parseBlocks(await fetchBlockChildren(pageId, request));
 }
 
-/** Databases embedded in a page (child_database blocks); the block id is the database id. */
+/** Databases embedded in a page: child_database blocks and linked database views. */
 export function childDatabaseIds(blocks: unknown[]): string[] {
   const ids: string[] = [];
   for (const raw of Array.isArray(blocks) ? blocks : []) {
-    const block = raw as { id?: string; type?: string } | null;
+    const block = raw as {
+      id?: string;
+      type?: string;
+      link_to_page?: { type?: string; database_id?: string };
+    } | null;
     if (!block || typeof block !== "object") continue;
     if (block.type === "child_database" && typeof block.id === "string" && block.id) ids.push(block.id);
+    const link = block.link_to_page;
+    if (block.type === "link_to_page" && link?.type === "database_id" && typeof link.database_id === "string" && link.database_id) {
+      ids.push(link.database_id.replace(/-/g, ""));
+    }
   }
   return ids;
+}
+
+/** One calm line about a database: its title and its columns with types. */
+async function databaseDiag(dbId: string, request: NotionRequest): Promise<string> {
+  try {
+    const res = await request("GET", `/databases/${dbId}`);
+    if (res.status < 200 || res.status >= 300) return `Datenbank ${dbId}: Fehler ${res.status}`;
+    const properties = (res.data?.properties ?? {}) as Record<string, { type?: string }>;
+    const cols = Object.entries(properties)
+      .map(([name, prop]) => `${name} (${prop?.type ?? "?"})`)
+      .join(", ");
+    const title = Array.isArray(res.data?.title)
+      ? (res.data.title as { plain_text?: string }[]).map((part) => part?.plain_text ?? "").join("")
+      : "";
+    return `Datenbank „${title || dbId}“: ${cols || "keine Spalten"}`;
+  } catch {
+    return `Datenbank ${dbId}: keine Verbindung`;
+  }
 }
 
 /* ----------------------------------------------------------- database */
@@ -406,6 +434,7 @@ export function readPlanCache(): PlanCache | null {
       fetchedAt: parsed.fetchedAt,
       day: typeof parsed.day === "string" && parsed.day ? parsed.day : dayKey(new Date(parsed.fetchedAt)),
       items,
+      diag: typeof parsed.diag === "string" ? parsed.diag : undefined,
     };
   } catch {
     return null;
@@ -513,21 +542,32 @@ export async function refreshDailyPlan(options: PlanRefreshOptions = {}): Promis
     }
     const wanted = { doneProp: options.doneProp, dateProp: options.dateProp, today };
     let items: PlanItem[];
+    let diag = "";
     if (mode === "database") {
       items = await fetchDatabaseTasks(parsed.id, wanted, request);
+      diag = `${await databaseDiag(parsed.id, request)} · ${items.length} Zeilen`;
     } else {
       const blocks = await fetchBlockChildren(parsed.id, request);
       items = parseBlocks(blocks);
+      const types = new Map<string, number>();
+      for (const raw of blocks) {
+        const type = `${(raw as { type?: string } | null)?.type ?? "?"}`;
+        types.set(type, (types.get(type) ?? 0) + 1);
+      }
+      const parts = [`Seite: ${[...types].map(([type, count]) => `${type}×${count}`).join(", ") || "leer"}`];
       // A page like a habit tracker holds its rows in an embedded database.
       for (const dbId of childDatabaseIds(blocks)) {
+        parts.push(await databaseDiag(dbId, request));
         try {
           items.push(...(await fetchDatabaseTasks(dbId, wanted, request)));
-        } catch {
-          // Embedded database without a usable done column: keep the page items.
+        } catch (error) {
+          parts.push(`Aufgaben-Fehler: ${planErrorLine(error)}`);
         }
       }
+      diag = parts.join(" · ");
     }
-    const cache: PlanCache = { source, mode, fetchedAt: now, day: today, items };
+    diag = diag.slice(0, 400);
+    const cache: PlanCache = { source, mode, fetchedAt: now, day: today, items, diag };
     writePlanCache(cache);
     return { ok: true, cache };
   } catch (error) {

@@ -376,7 +376,8 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           const all = result.cache?.items ?? [];
           const open = openPlanItems(all).length;
           const kind = result.cache?.mode === "database" ? "Datenbank" : "Seite";
-          setPlanNote(`${open} offene Aufgaben geladen (${all.length} Einträge, gelesen als ${kind}).`);
+          const diag = result.cache?.diag ? ` ${result.cache.diag}` : "";
+          setPlanNote(`${open} offene Aufgaben geladen (${all.length} Einträge, gelesen als ${kind}).${diag}`);
         } else {
           setPlanNote(result.error ?? "Keine Verbindung.");
         }
