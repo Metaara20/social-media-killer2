@@ -361,7 +361,8 @@ export async function gmailSignOut(): Promise<GmailStatus> {
 /** A short, calm line for the settings card. */
 export function gmailError(error: unknown): string {
   const text = error instanceof Error ? error.message : `${error ?? ""}`;
-  if (/abgebrochen|cancel/i.test(text)) return "Die Anmeldung wurde abgebrochen.";
+  if (/abgebrochen|cancel/i.test(text))
+    return "Die Anmeldung wurde abgebrochen. Wenn du nicht selbst abgebrochen hast: Paketname und SHA-1 im Android-Client und deine Adresse bei den Testnutzern prüfen.";
   if (/10:|developer error/i.test(text)) return "10: Developer error – SHA-1 oder Paketname passt nicht zum Android-Client.";
   if (/12500/.test(text)) return "12500: Google-Anmeldung nicht möglich. Konto und Play-Dienste prüfen.";
   if (/403|access not configured/i.test(text)) return "403 access not configured – Gmail API aktivieren und Testnutzer prüfen.";

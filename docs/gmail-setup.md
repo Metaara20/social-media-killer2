@@ -62,6 +62,11 @@ einzutragen.
 
 Typische Fehlermeldungen der Prüfung:
 
+- „Google hat die Anmeldung abgebrochen“ direkt nach der Kontoauswahl –
+  Google lehnt die App ab, ohne es genau zu sagen. Prüfe: Android-Client im
+  selben Projekt wie Gmail API und Zustimmungsbildschirm, Paketname
+  `app.socialmediakiller`, SHA-1 genau wie oben, deine Gmail-Adresse als
+  Testnutzer, App auf „Testing“. Installiere die neueste APK.
 - `10: Developer error` – SHA-1 oder Paketname des Android-Clients passen
   nicht zur installierten APK.
 - `12500` – Google-Anmeldung nicht möglich; Google-Konto und Play-Dienste

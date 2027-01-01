@@ -385,17 +385,27 @@ public class GuardPlugin extends Plugin {
             rejectOnUi(call, "Die Anmeldung braucht die geöffnete App.");
             return;
         }
-        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
-            rejectOnUi(call, "Google-Anmeldung abgebrochen.");
+        Intent data = result.getData();
+        boolean ok = result.getResultCode() == Activity.RESULT_OK;
+        if (data != null) {
+            // Google puts the real reason into this intent even when the flow
+            // ends without a token. Read it first so a setup problem is not
+            // hidden behind "abgebrochen".
+            try {
+                AuthorizationResult answer = Identity.getAuthorizationClient(activity)
+                        .getAuthorizationResultFromIntent(data);
+                if (ok) finishAuthorization(call, answer);
+                else rejectOnUi(call, GmailAuth.cancelled());
+            } catch (Exception error) {
+                rejectOnUi(call, GmailAuth.reason(error));
+            }
             return;
         }
-        try {
-            AuthorizationResult answer = Identity.getAuthorizationClient(activity)
-                    .getAuthorizationResultFromIntent(result.getData());
-            finishAuthorization(call, answer);
-        } catch (Exception error) {
-            rejectOnUi(call, "Google hat die Zustimmung nicht geliefert.");
+        if (!ok) {
+            rejectOnUi(call, GmailAuth.cancelled());
+            return;
         }
+        rejectOnUi(call, "Google hat die Zustimmung nicht geliefert.");
     }
 
     /** Stores the token together with the address of the chosen account. */

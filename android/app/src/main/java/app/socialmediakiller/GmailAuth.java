@@ -10,6 +10,7 @@ import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.google.android.gms.auth.GoogleAuthUtil;
 import com.google.android.gms.auth.UserRecoverableAuthException;
+import com.google.android.gms.common.api.ApiException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -127,11 +128,30 @@ final class GmailAuth {
     }
 
     /**
+     * Shown when Google closes its screen without a clear answer. Google Play
+     * services also does this when it rejects the app after the account was
+     * picked (wrong package name, SHA-1 or OAuth client).
+     */
+    static String cancelled() {
+        return "Google hat die Anmeldung abgebrochen. Wenn du nicht selbst abgebrochen hast: "
+                + "In Google Cloud müssen Paketname und SHA-1 zum Android-Client passen "
+                + "und deine Adresse muss bei den Testnutzern stehen.";
+    }
+
+    /**
      * A short reason for a failed Google call. The numbers come from Google
      * Play services (10 = developer error, 12500 = sign-in failed).
      */
     static String reason(Throwable error) {
         if (error == null) return "Google hat nicht geantwortet.";
+        if (error instanceof ApiException) {
+            int code = ((ApiException) error).getStatusCode();
+            if (code == 10) return "10: Developer error: Paketname oder SHA-1 passt nicht zum Android-Client.";
+            if (code == 12501) return "Google-Anmeldung abgebrochen.";
+            if (code == 12500) return "12500: Google-Anmeldung nicht möglich. Google-Konto und Play-Dienste prüfen.";
+            if (code == 12502) return "Google-Anmeldung läuft noch. Gleich noch einmal.";
+            if (code == 7) return "Keine Verbindung zu Google.";
+        }
         String raw = error.getMessage() == null ? "" : error.getMessage();
         String lower = raw.toLowerCase(java.util.Locale.ROOT);
         if (error instanceof UserRecoverableAuthException) {
@@ -162,7 +182,7 @@ final class GmailAuth {
     static JSArray diagnose(Context context) {
         JSArray steps = new JSArray();
         steps.put(step("app", "Android-App bei Google", true,
-                "Die App wird über Paketname und SHA-1 erkannt."));
+                "Die App wird über Paketname und SHA-1 erkannt. Ob das passt, zeigt erst die Anmeldung."));
 
         String email = email(context);
         steps.put(step("account", "Google-Konto gewählt", !email.isEmpty(),
