@@ -131,7 +131,7 @@ export function SicherheitSection() {
             value={settings.pauseBaseSeconds}
             min={5}
             max={60}
-            step={5}
+            step={1}
             suffix="Sek"
             onChange={(pauseBaseSeconds) => change({ pauseBaseSeconds })}
           />
@@ -146,7 +146,7 @@ export function SicherheitSection() {
             value={settings.pauseMaxSeconds}
             min={15}
             max={90}
-            step={5}
+            step={1}
             suffix="Sek"
             onChange={(pauseMaxSeconds) => change({ pauseMaxSeconds })}
           />
