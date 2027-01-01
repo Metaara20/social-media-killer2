@@ -182,6 +182,15 @@ export function accountLines(view: AccountView): AccountLine[] {
   ];
 }
 
+/**
+ * The one short line under the ring: how much time is left and, when there
+ * is debt, how much is owed. Example: "Noch 42 Min · Schulden 10 Min".
+ */
+export function accountLine(view: AccountView): string {
+  const time = view.free > 0 ? `Noch ${view.free} Min` : "Keine Zeit mehr";
+  return view.hasDebt ? `${time} · Schulden ${view.debt} Min` : time;
+}
+
 /** What is still open, in one plain sentence. Never a scolding. */
 export function debtSentence(view: AccountView): string {
   if (!view.hasDebt) return "Keine Schulden.";

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { canStartParty, dayKeyOf, partyEndsAt, partyOverlapMinutes } from "./party";
 import { LEARN_BOX_MAX, gradeItem, learnStreak } from "./learn";
+import { DEFAULT_HOME_TILES, sanitizeHomeHidden, sanitizeHomeOrder, sanitizeHomeTiles } from "./homeLayout";
 import { ALL_WAYS_ON, anyWayOn, sanitizeGateWays } from "./gateWays";
 import {
   DEFAULT_MANUAL_PRESETS,
@@ -21,6 +22,8 @@ import type {
   LearnItemProgress,
   LearnState,
   GateWays,
+  HomeCardId,
+  HomeTileId,
   MailFilter,
   ManualEntry,
   ManualPreset,
@@ -28,6 +31,7 @@ import type {
   PartySession,
   PushupDepth,
   Settings,
+  ThemePref,
 } from "./types";
 
 const STORAGE_KEY = "social-media-killer/v2";
@@ -95,6 +99,11 @@ export const DEFAULT_SETTINGS: Settings = {
   planMaxMinutes: 15,
   planWay: true,
   planTaskMinutes: {},
+  theme: "dark",
+  homeOrder: ["today", "streak", "tiles", "party"],
+  homeHidden: [],
+  homeTiles: DEFAULT_HOME_TILES,
+  homeCalm: false,
   groups: [
     {
       id: "social",
@@ -408,6 +417,12 @@ export function parseState(raw: string | null): AppState {
         planMaxMinutes: clampNum((settings as { planMaxMinutes?: unknown }).planMaxMinutes, 15, 0, 60),
         planWay: (settings as { planWay?: unknown }).planWay !== false,
         planTaskMinutes: loadTaskMinutes((settings as { planTaskMinutes?: unknown }).planTaskMinutes),
+        theme:
+          settings.theme === "light" || settings.theme === "system" ? settings.theme : "dark",
+        homeOrder: sanitizeHomeOrder((settings as { homeOrder?: unknown }).homeOrder),
+        homeHidden: sanitizeHomeHidden((settings as { homeHidden?: unknown }).homeHidden),
+        homeTiles: sanitizeHomeTiles((settings as { homeTiles?: unknown }).homeTiles),
+        homeCalm: (settings as { homeCalm?: unknown }).homeCalm === true,
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -695,6 +710,11 @@ export interface SettingsPatch {
   planMaxMinutes?: number;
   planWay?: boolean;
   planTaskMinutes?: Record<string, number>;
+  theme?: ThemePref;
+  homeOrder?: HomeCardId[];
+  homeHidden?: HomeCardId[];
+  homeTiles?: HomeTileId[];
+  homeCalm?: boolean;
   jokerEnabled?: boolean;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];
@@ -711,6 +731,18 @@ export function updateSettings(patch: SettingsPatch): void {
   if (!anyWayOn(next.settings.gateWays)) next.settings.gateWays = { ...state.settings.gateWays };
   // A budget change applies to the day in progress, not just tomorrow.
   if (typeof patch.budget === "number") next.days[dayKey()].budget = next.settings.budget;
+  commit(next);
+}
+
+/**
+ * Minutes from a confirmed Daily Plan task in the browser preview. On the
+ * phone the guard credits them; the browser adds them to today's earned.
+ */
+export function creditEarned(minutes: number): void {
+  const amount = Math.round(minutes);
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const next = withToday();
+  next.days[dayKey()].earned += amount;
   commit(next);
 }
 

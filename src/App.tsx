@@ -6,8 +6,13 @@ import { SettingsView } from "./views/Settings";
 import { LearnView } from "./views/Learn";
 import { TasksView } from "./views/Tasks";
 import { SoundsView } from "./views/Sounds";
+import { MoreView } from "./views/More";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { VI_ITEMS } from "./data/vi";
+import { ACTIVITIES } from "./lib/types";
 import { buildDayPlan, vocabAlternative } from "./lib/learn";
+import { listSounds } from "./lib/sounds";
+import { openPlanItems, readPlanCache } from "./lib/dailyPlan";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
 import { cancelWeeklySummary, scheduleWeeklySummary } from "./lib/weeklyNotify";
 import { markNotionAuto, notionAutoDue, notionConfigured, notionToken, syncNotion } from "./lib/notion";
@@ -38,25 +43,23 @@ import {
 } from "./lib/guard";
 import { markPinPromptSeen, pinPromptSeen, shouldOfferPin } from "./lib/safety";
 
-type Tab = "home" | "train" | "stats" | "settings" | "learn" | "tasks" | "sounds";
+type Tab = "home" | "train" | "learn" | "more" | "stats" | "settings" | "tasks" | "sounds";
 
 interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
 }
 
+/** Four tabs: Zeit, Training, Lernen, Mehr. Everything else lives under Mehr. */
 const TABS: { id: Tab; label: string; path: string }[] = [
   { id: "home", label: "Zeit", path: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
   { id: "train", label: "Training", path: "M4 14h2V10H4v4Zm14 0h2V10h-2v4ZM6 12h12M2 12h2m16 0h2" },
   { id: "learn", label: "Lernen", path: "M4 6h16M4 12h10M4 18h7M18 15l2 2-2 2" },
-  { id: "stats", label: "Statistik", path: "M5 19V10m7 9V5m7 14v-6" },
-  {
-    id: "settings",
-    label: "Einstellungen",
-    path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM4 16v-2m16-4v-2M6.5 8.5 5 7m13 10-1.5-1.5",
-  },
+  { id: "more", label: "Mehr", path: "M4 7h16M4 12h16M4 17h16" },
 ];
 
-const NAV_HINT_KEY = "smk.navHint.v1";
+const MORE_TABS: Tab[] = ["more", "stats", "settings", "tasks", "sounds"];
+
+const NAV_HINT_KEY = "smk.navHint.v2";
 
 function navHintSeen(): boolean {
   try {
@@ -83,6 +86,10 @@ export default function App() {
   // ledger even if the day changed while it was in the background.
   const [ledgerPing, setLedgerPing] = useState(0);
   const [pinPrompt, setPinPrompt] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [settingFocus, setSettingFocus] = useState<{ id: string; at: number } | null>(null);
+  const [zeitSignal, setZeitSignal] = useState(0);
+  const [soundNames, setSoundNames] = useState<{ id: string; name: string }[]>([]);
   const state = useApp();
   const native = isNativeApp();
   const earned = todayOf(state).earned;
@@ -98,6 +105,25 @@ export default function App() {
         : { due: [], options: [] },
     [state.settings.learnEnabled, learnDone, state.learn.items, today],
   );
+
+  // Theme: dark by default, light or follow the phone if chosen in the settings.
+  useEffect(() => {
+    const root = document.documentElement;
+    const pref = state.settings.theme ?? "dark";
+    const apply = () => {
+      const light = pref === "light";
+      root.dataset.theme = light ? "light" : "dark";
+    };
+    apply();
+    if (pref !== "system" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => {
+      root.dataset.theme = media.matches ? "light" : "dark";
+    };
+    onChange();
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, [state.settings.theme]);
 
   // Once, on the very first start: recommend a PIN without blocking anything.
   useEffect(() => {
@@ -147,6 +173,28 @@ export default function App() {
       delete document.documentElement.dataset.appHidden;
     };
   }, []);
+
+  // The search looks through sounds that live on this device; load their
+  // names only while the search is open.
+  useEffect(() => {
+    if (!searchOpen) return;
+    let alive = true;
+    void listSounds()
+      .then((list) => {
+        if (alive) setSoundNames(list.map((sound) => ({ id: sound.id, name: sound.name })));
+      })
+      .catch(() => {
+        if (alive) setSoundNames([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [searchOpen]);
+
+  // A focus highlight is only for the settings page.
+  useEffect(() => {
+    if (tab !== "settings") setSettingFocus(null);
+  }, [tab]);
 
   // One reminder, refreshed on every start: today unless the day is done.
   useEffect(() => {
@@ -267,7 +315,7 @@ export default function App() {
   }, [native, today, ledgerPing]);
 
   // "Trainieren" on the lock screen opens the camera right away; a shared clip
-  // opens the sound area.
+  // opens the sound area; the app shortcut "Zeit holen" opens the sheet.
   useEffect(() => {
     if (!native) return;
     let cancelled = false;
@@ -278,6 +326,10 @@ export default function App() {
       if (request === "train") {
         setTab("train");
         setCameraRequest((count) => count + 1);
+      }
+      if (request === "zeit") {
+        setTab("home");
+        setZeitSignal((count) => count + 1);
       }
     };
     void check();
@@ -319,6 +371,24 @@ export default function App() {
     setInstallEvent(null);
   };
 
+  const openTrain = () => {
+    setTab("train");
+    setCameraRequest((count) => count + 1);
+  };
+
+  const searchSources = useMemo(
+    () => ({
+      words: VI_ITEMS.map((item) => ({ id: item.id, vi: item.vi, deutsch: item.deutsch })),
+      exercises: [
+        ...ACTIVITIES.map((activity) => ({ id: activity.id, label: activity.label })),
+        ...state.settings.manualPresets.map((preset) => ({ id: `preset:${preset.id}`, label: preset.name })),
+      ],
+      tasks: openPlanItems(readPlanCache()?.items ?? []).map((item) => ({ id: item.id, text: item.text })),
+      sounds: soundNames,
+    }),
+    [state.settings.manualPresets, state.settings.notionPlan, soundNames, searchOpen],
+  );
+
   return (
     <div className="app">
       <header className="topbar">
@@ -330,48 +400,67 @@ export default function App() {
             Killer
           </span>
         </div>
-        {installEvent && (
-          <button className="install-btn" onClick={install}>
-            App holen
+        <div className="top-status">
+          <button
+            type="button"
+            className="icon-btn top-search"
+            aria-label="Suchen"
+            title="Suchen"
+            onClick={() => setSearchOpen(true)}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.6-3.6" />
+            </svg>
           </button>
-        )}
+          {installEvent && (
+            <button className="install-btn" onClick={install}>
+              App holen
+            </button>
+          )}
+        </div>
       </header>
 
       <main className="main">
         {tab === "home" && (
           <HomeView
-            onTrain={() => {
-              setTab("train");
-              setCameraRequest((count) => count + 1);
-            }}
+            onTrain={openTrain}
             onLearn={() => setTab("learn")}
             onStats={() => setTab("stats")}
             onTasks={() => setTab("tasks")}
             onSounds={() => setTab("sounds")}
+            onZeit={zeitSignal}
           />
         )}
-        {tab === "tasks" && <TasksView onBack={() => setTab("home")} />}
-        {tab === "sounds" && <SoundsView onBack={() => setTab("home")} />}
-        {tab === "learn" && (
-          <LearnView onBack={() => setTab("home")} onOpenSettings={() => setTab("settings")} />
-        )}
-        {tab === "train" && (
-          <TrainView autoStart={cameraRequest} onDone={() => setTab("home")} />
-        )}
-        {tab === "stats" && (
-          <StatsView
-            onTrain={() => {
-              setTab("train");
-              setCameraRequest((count) => count + 1);
-            }}
+        {tab === "more" && (
+          <MoreView
+            onStats={() => setTab("stats")}
+            onSounds={() => setTab("sounds")}
+            onTasks={() => setTab("tasks")}
+            onSettings={() => setTab("settings")}
           />
         )}
-        {tab === "settings" && <SettingsView onInstall={installEvent ? install : undefined} />}
+        {tab === "tasks" && <TasksView onBack={() => setTab("more")} />}
+        {tab === "sounds" && <SoundsView onBack={() => setTab("more")} />}
+        {tab === "learn" && <LearnView onBack={() => setTab("home")} onOpenSettings={() => setTab("settings")} />}
+        {tab === "train" && <TrainView autoStart={cameraRequest} onDone={() => setTab("home")} />}
+        {tab === "stats" && <StatsView onTrain={openTrain} onBack={() => setTab("more")} />}
+        {tab === "settings" && (
+          <SettingsView onInstall={installEvent ? install : undefined} onBack={() => setTab("more")} focus={settingFocus} />
+        )}
       </main>
 
       {navHint && (
         <div className="nav-hint" role="status">
-          <span>Training und Vietnamesisch findest du unten in der Leiste.</span>
+          <span>Unten findest du Zeit, Training, Lernen und Mehr. Die Lupe oben rechts sucht überall.</span>
           <button
             type="button"
             className="link-btn"
@@ -390,7 +479,7 @@ export default function App() {
           <button
             key={item.id}
             type="button"
-            className={`nav-btn ${tab === item.id ? "active" : ""}`}
+            className={`nav-btn ${tab === item.id || (item.id === "more" && MORE_TABS.includes(tab)) ? "active" : ""}`}
             onClick={() => setTab(item.id)}
             aria-label={item.label}
             aria-current={tab === item.id ? "page" : undefined}
@@ -416,6 +505,33 @@ export default function App() {
           </button>
         ))}
       </nav>
+
+      <GlobalSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        sources={searchSources}
+        onSetting={(id) => {
+          setSearchOpen(false);
+          setSettingFocus({ id, at: Date.now() });
+          setTab("settings");
+        }}
+        onExercise={() => {
+          setSearchOpen(false);
+          setTab("train");
+        }}
+        onWord={() => {
+          setSearchOpen(false);
+          setTab("learn");
+        }}
+        onTask={() => {
+          setSearchOpen(false);
+          setTab("tasks");
+        }}
+        onSound={() => {
+          setSearchOpen(false);
+          setTab("sounds");
+        }}
+      />
 
       {pinPrompt && <FirstPinPrompt onDone={() => setPinPrompt(false)} />}
 

@@ -210,7 +210,25 @@ export interface Settings {
   planWay: boolean;
   /** Own minutes per Notion task id; a missing id uses planBonus. */
   planTaskMinutes: Record<string, number>;
+  /** Dark (default), light, or follow the phone. */
+  theme: ThemePref;
+  /** Home cards in their saved order (Heute, Serie, Kacheln, Party). */
+  homeOrder: HomeCardId[];
+  /** Home cards the person switched off. */
+  homeHidden: HomeCardId[];
+  /** The small tiles on Home, at most four. */
+  homeTiles: HomeTileId[];
+  /** Calm mode: ring, Heute and the two big buttons only. */
+  homeCalm: boolean;
 }
+
+export type ThemePref = "dark" | "light" | "system";
+
+/** The cards on Home that can be switched off and reordered. */
+export type HomeCardId = "today" | "streak" | "tiles" | "party";
+
+/** The small tiles on Home the person can choose from. */
+export type HomeTileId = "learn" | "tasks" | "sounds" | "borrow" | "stats" | "party";
 
 /** One Vietnamese item in the Leitner system. */
 export interface LearnItemProgress {

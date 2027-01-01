@@ -32,7 +32,18 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
 
+            <!-- Long-press on the icon: "Trainieren" and "Zeit holen". -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+
         </activity>
+
+        <!-- Sounds keep playing when the screen is off or the app is in the background. -->
+        <service
+            android:name=".SoundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name=".GuardService"
@@ -101,5 +112,8 @@
     <!-- Keeps the guard alive in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Background sound playback: foreground service, CPU stays awake while playing. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

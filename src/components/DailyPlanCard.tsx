@@ -6,13 +6,21 @@ import {
   planCacheFresh,
   readPlanCache,
   refreshDailyPlan,
+  taskBonusMinutes,
   tickPlanItem,
   type PlanCache,
   type PlanItem,
 } from "../lib/dailyPlan";
-import { syncPlanToGuard } from "../lib/guard";
+import { creditPlanTaskInGuard, isNativeApp, refreshGuard, syncPlanToGuard } from "../lib/guard";
 import { notionToken } from "../lib/notionHttp";
-import { useApp } from "../lib/store";
+import { creditPlanTaskToday } from "../lib/planCredit";
+import { creditEarned, useApp } from "../lib/store";
+import { Card } from "./Card";
+
+/** How many tasks fit in the compact "Heute" card on Home. */
+const HOME_ITEMS = 4;
+/** How long a ticked task stays visible, struck through, before it leaves the list. */
+const TICK_ANIM_MS = 700;
 
 function standText(fetchedAt: number): string {
   try {
@@ -27,20 +35,24 @@ function standText(fetchedAt: number): string {
 }
 
 /**
- * The "Heute" card on the home screen. Shows the cached Daily Plan (max 5
- * items), works offline, shows the time of the last update and lets the
- * person tick to-dos right here. "Alle anzeigen" opens the full list.
+ * The compact "Heute" card on the home screen: the cached Daily Plan with at
+ * most four open tick boxes (to-dos and database tasks, habit rows included).
+ * A tick is written to Notion and only counts when Notion confirms; then the
+ * task pays its minutes into the account (debt first, daily cap, once a day)
+ * and leaves the list. "Alle" opens the full list.
  */
-export function DailyPlanCard() {
+export function DailyPlanCard({ onAll }: { onAll?: () => void }) {
   const state = useApp();
   const settings = state.settings;
   const source = settings.notionPlan.trim();
   const [cache, setCache] = useState<PlanCache | null>(() => readPlanCache());
-  const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tickBusy, setTickBusy] = useState("");
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [credit, setCredit] = useState("");
   const [error, setError] = useState("");
   const touchY = useRef(0);
+  const creditTimer = useRef(0);
 
   useEffect(() => {
     const sync = () => setCache(readPlanCache());
@@ -48,15 +60,24 @@ export function DailyPlanCard() {
     return onPlanChanged(sync);
   }, []);
 
-  if (!source) return null;
+  useEffect(
+    () => () => {
+      window.clearTimeout(creditTimer.current);
+    },
+    [],
+  );
 
   const items = cache?.items ?? [];
   const open = openPlanItems(items);
-  const shown = showAll ? items : items.slice(0, 5);
+  // Open to-dos and tasks (habits are database tasks); a just-ticked one stays
+  // for a moment so the strike-through animation is visible, then it goes.
+  const visible = items
+    .filter((item) => (item.kind === "todo" || item.kind === "task") && (!item.checked || ticked[item.id] === true))
+    .slice(0, HOME_ITEMS);
   const stale = cache !== null && !planCacheFresh(cache);
 
   const refresh = async (force: boolean) => {
-    if (busy) return;
+    if (busy || !source) return;
     setBusy(true);
     setError("");
     const result = await refreshDailyPlan({
@@ -82,7 +103,31 @@ export function DailyPlanCard() {
     // Only a tick that Notion confirmed counts: the cache is updated after ok.
     const result = await tickPlanItem(notionToken(), item);
     if (result.ok) {
+      const bonus = taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus);
+      let minutes = 0;
+      if (isNativeApp()) {
+        minutes = await creditPlanTaskInGuard(item.id, bonus);
+        await refreshGuard();
+      } else {
+        minutes = creditPlanTaskToday(item.id, bonus, settings.planMaxMinutes);
+        if (minutes > 0) creditEarned(minutes);
+      }
       setCache(markPlanItemChecked(item.id));
+      setTicked((previous) => ({ ...previous, [item.id]: true }));
+      window.setTimeout(() => {
+        setTicked((previous) => {
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+      }, TICK_ANIM_MS);
+      setCredit(
+        minutes > 0
+          ? `„${item.text}“ erledigt · +${minutes} Min für dein Konto.`
+          : `„${item.text}“ erledigt · Tageslimit für Aufgaben erreicht.`,
+      );
+      window.clearTimeout(creditTimer.current);
+      creditTimer.current = window.setTimeout(() => setCredit(""), 5000);
       void syncPlanToGuard(settings);
     } else {
       setError(result.error ?? "Notion hat das Abhaken nicht bestätigt.");
@@ -90,9 +135,53 @@ export function DailyPlanCard() {
     setTickBusy("");
   };
 
+  const creditLine = credit ? <p className="tiny home-credit-note">{credit}</p> : null;
+
+  // Empty, done or not connected: one calm line instead of an empty card.
+  if (!source) {
+    return (
+      <>
+        <p className="home-calm-line">
+          <span>Heute: keine Aufgaben verbunden.</span>
+          {onAll && (
+            <button type="button" className="btn tertiary home-calm-action" onClick={onAll}>
+              To-Do öffnen
+            </button>
+          )}
+        </p>
+        {creditLine}
+      </>
+    );
+  }
+  if (!cache && !busy) {
+    return (
+      <p className="home-calm-line">
+        <span>Heute: noch nichts geladen.</span>
+        <button type="button" className="btn tertiary home-calm-action" onClick={() => void refresh(true)}>
+          Laden
+        </button>
+      </p>
+    );
+  }
+  if (cache && open.length === 0) {
+    return (
+      <>
+        <p className="home-calm-line">
+          <span>Heute erledigt.</span>
+          {onAll && (
+            <button type="button" className="btn tertiary home-calm-action" onClick={onAll}>
+              Alle
+            </button>
+          )}
+        </p>
+        {creditLine}
+      </>
+    );
+  }
+
   return (
-    <section
-      className="card plan-card"
+    <Card
+      className="plan-card home-today-card"
       aria-label="Heute"
       onTouchStart={(event) => {
         touchY.current = event.touches[0]?.clientY ?? 0;
@@ -104,61 +193,55 @@ export function DailyPlanCard() {
     >
       <div className="row-between">
         <span className="label">Heute</span>
-        <button className="btn ghost plan-refresh" disabled={busy} onClick={() => void refresh(true)}>
-          {busy ? "lädt …" : "Aktualisieren"}
-        </button>
+        <span className="home-today-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Aktualisieren"
+            title={busy ? "lädt …" : "Aktualisieren"}
+            disabled={busy}
+            onClick={() => void refresh(true)}
+          >
+            ↻
+          </button>
+          {onAll && (
+            <button type="button" className="btn tertiary home-all" onClick={onAll}>
+              Alle
+            </button>
+          )}
+        </span>
       </div>
 
-      {cache && (
+      {visible.length > 0 ? (
+        <ul className="plan-list">
+          {visible.map((item) => (
+            <li key={item.id} className={`plan-todo${item.checked ? " done" : ""}`}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={item.checked}
+                  disabled={item.checked || tickBusy === item.id}
+                  onChange={() => void tick(item)}
+                />{" "}
+                <span>{item.text}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="tiny">Keine offenen Aufgaben. Ziehe die Karte nach unten, um neu zu laden.</p>
+      )}
+
+      {creditLine}
+
+      {open.length > 0 && (
         <p className="tiny">
-          Stand {standText(cache.fetchedAt)} · {open.length} offen
+          {open.length} offen
+          {cache ? ` · Stand ${standText(cache.fetchedAt)}` : ""}
           {stale ? " · offline oder älter als 10 Min" : ""}
         </p>
       )}
-      {!cache && !busy && (
-        <p className="tiny">Noch nichts geladen. Ziehe die Karte nach unten oder tippe auf „Aktualisieren“.</p>
-      )}
       {error && <p className="tiny neg">{error}</p>}
-
-      {items.length > 0 && (
-        <ul className="plan-list">
-          {shown.map((item) => {
-            if (item.kind === "heading") {
-              return (
-                <li key={item.id} className="plan-heading">
-                  <b>{item.text}</b>
-                </li>
-              );
-            }
-            if (item.kind === "paragraph") {
-              return (
-                <li key={item.id} className="plan-text">
-                  {item.text}
-                </li>
-              );
-            }
-            return (
-              <li key={item.id} className={`plan-todo${item.checked ? " done" : ""}`}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    disabled={item.checked || tickBusy === item.id}
-                    onChange={() => void tick(item)}
-                  />{" "}
-                  <span>{item.text}</span>
-                </label>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {items.length > 5 && (
-        <button className="btn ghost" onClick={() => setShowAll((value) => !value)}>
-          {showAll ? "Weniger anzeigen" : "Alle anzeigen"}
-        </button>
-      )}
-    </section>
+    </Card>
   );
 }

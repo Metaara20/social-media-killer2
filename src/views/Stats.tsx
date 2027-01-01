@@ -489,9 +489,14 @@ function CreditSplit() {
   );
 }
 
-export function StatsView({ onTrain }: { onTrain?: () => void }) {
+export function StatsView({ onTrain, onBack }: { onTrain?: () => void; onBack?: () => void }) {
   return (
     <div className="view stats-view">
+      {onBack && (
+        <button className="back-btn" onClick={onBack}>
+          ← Mehr
+        </button>
+      )}
       <header className="page-head">
         <h1 className="page-title">Statistik</h1>
         <p className="page-sub">Diese Woche, pro Tag und App: Öffnungen, Widerstand, Zeit.</p>

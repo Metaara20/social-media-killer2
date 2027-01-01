@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   markPlanItemChecked,
   onPlanChanged,
@@ -11,14 +11,19 @@ import {
   type PlanCache,
   type PlanItem,
 } from "../lib/dailyPlan";
-import { syncPlanToGuard } from "../lib/guard";
+import { creditPlanTaskInGuard, isNativeApp, refreshGuard, syncPlanToGuard } from "../lib/guard";
 import { notionToken } from "../lib/notionHttp";
-import { useApp } from "../lib/store";
+import { creditPlanTaskToday } from "../lib/planCredit";
+import { creditEarned, useApp } from "../lib/store";
+
+/** How long a ticked task stays visible, struck through, before it leaves the list. */
+const TICK_ANIM_MS = 700;
 
 /**
  * The "To-Do-Aufgaben" screen: the full Daily Plan from Notion, all items,
  * open to-dos first in the list. Ticking writes to Notion and only counts
- * when Notion confirms. Works offline from the local cache.
+ * when Notion confirms; then the task pays its minutes into the account and
+ * leaves the list. Works offline from the local cache.
  */
 export function TasksView({ onBack }: { onBack: () => void }) {
   const state = useApp();
@@ -27,7 +32,10 @@ export function TasksView({ onBack }: { onBack: () => void }) {
   const [cache, setCache] = useState<PlanCache | null>(() => readPlanCache());
   const [busy, setBusy] = useState(false);
   const [tickBusy, setTickBusy] = useState("");
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [credit, setCredit] = useState("");
   const [error, setError] = useState("");
+  const creditTimer = useRef(0);
 
   useEffect(() => {
     const sync = () => setCache(readPlanCache());
@@ -35,10 +43,27 @@ export function TasksView({ onBack }: { onBack: () => void }) {
     return onPlanChanged(sync);
   }, []);
 
+  useEffect(
+    () => () => {
+      window.clearTimeout(creditTimer.current);
+    },
+    [],
+  );
+
   const items = cache?.items ?? [];
   const open = openPlanItems(items);
   const stale = cache !== null && !planCacheFresh(cache);
-  const openFirst = [...items].sort((a, b) => Number(a.checked) - Number(b.checked));
+  // Open to-dos and tasks plus headings and notes; a ticked task stays for a
+  // moment (strike-through), then it disappears from the list.
+  const shown = [...items]
+    .sort((a, b) => Number(a.checked) - Number(b.checked))
+    .filter(
+      (item) =>
+        item.kind === "heading" ||
+        item.kind === "paragraph" ||
+        !item.checked ||
+        ticked[item.id] === true,
+    );
 
   const refresh = async (force: boolean) => {
     if (busy || !source) return;
@@ -66,7 +91,31 @@ export function TasksView({ onBack }: { onBack: () => void }) {
     setError("");
     const result = await tickPlanItem(notionToken(), item);
     if (result.ok) {
+      const bonus = taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus);
+      let minutes = 0;
+      if (isNativeApp()) {
+        minutes = await creditPlanTaskInGuard(item.id, bonus);
+        await refreshGuard();
+      } else {
+        minutes = creditPlanTaskToday(item.id, bonus, settings.planMaxMinutes);
+        if (minutes > 0) creditEarned(minutes);
+      }
       setCache(markPlanItemChecked(item.id));
+      setTicked((previous) => ({ ...previous, [item.id]: true }));
+      window.setTimeout(() => {
+        setTicked((previous) => {
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+      }, TICK_ANIM_MS);
+      setCredit(
+        minutes > 0
+          ? `„${item.text}“ erledigt · +${minutes} Min für dein Konto.`
+          : `„${item.text}“ erledigt · Tageslimit für Aufgaben erreicht.`,
+      );
+      window.clearTimeout(creditTimer.current);
+      creditTimer.current = window.setTimeout(() => setCredit(""), 5000);
       void syncPlanToGuard(settings);
     } else {
       setError(result.error ?? "Notion hat das Abhaken nicht bestätigt.");
@@ -101,15 +150,18 @@ export function TasksView({ onBack }: { onBack: () => void }) {
             {stale ? " · offline oder älter als 10 Min" : ""}
           </p>
         )}
+        {credit && <p className="tiny home-credit-note">{credit}</p>}
         {error && <p className="tiny neg">{error}</p>}
 
-        {source && openFirst.length === 0 && !busy && (
+        {source && cache && open.length === 0 && !busy && <p className="tiny">Heute erledigt.</p>}
+
+        {source && !cache && !busy && (
           <p className="tiny">Noch nichts geladen. Ziehe die Seite nach unten oder tippe auf „Aktualisieren“.</p>
         )}
 
-        {openFirst.length > 0 && (
+        {shown.length > 0 && (
           <ul className="plan-list">
-            {openFirst.map((item) => {
+            {shown.map((item) => {
               if (item.kind === "heading") {
                 return (
                   <li key={item.id} className="plan-heading">
@@ -133,13 +185,13 @@ export function TasksView({ onBack }: { onBack: () => void }) {
                       disabled={item.checked || tickBusy === item.id}
                       onChange={() => void tick(item)}
                     />{" "}
-                  <span>{item.text}</span>
-                  <b className="plan-min-tag">
-                    {taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus)} Min
-                  </b>
-                </label>
-              </li>
-            );
+                    <span>{item.text}</span>
+                    <b className="plan-min-tag">
+                      {taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus)} Min
+                    </b>
+                  </label>
+                </li>
+              );
             })}
           </ul>
         )}

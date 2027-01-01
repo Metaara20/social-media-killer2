@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
+  accountLine,
   accountLines,
   accountSubtitle,
   debtBarFraction,
@@ -52,11 +53,23 @@ function Ring({ frac, tone, children }: { frac: number; tone: "lime" | "red"; ch
 }
 
 /**
- * The one account, always the same card: the big number, one plain sentence,
- * a bar against the maximum, then the same rows in the same order. The card
- * never calculates a second account; every number comes from `AccountView`.
+ * The one account, always the same card. At the top of Home it is quiet: the
+ * ring and one short line ("Noch 42 Min · Schulden 10 Min"). Tapping that
+ * line opens the full account: the same sentence, the bar, the same rows in
+ * the same order. It never calculates a second account; every number comes
+ * from `AccountView`.
  */
-export function AccountCard({ view }: { view: AccountView | null }) {
+export function AccountCard({
+  view,
+  onStats,
+  initiallyOpen = false,
+}: {
+  view: AccountView | null;
+  /** Shortcut to the statistics. Shown as a small icon in the card header. */
+  onStats?: () => void;
+  initiallyOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
   if (!view) return null;
   const lines = accountLines(view);
   const debt = view.hasDebt;
@@ -65,12 +78,29 @@ export function AccountCard({ view }: { view: AccountView | null }) {
 
   return (
     <section
-      className={`konto account-ring ${debt ? "is-debt" : "is-free"} tone-${tone}`}
+      className={`konto account-ring ${debt ? "is-debt" : "is-free"} tone-${tone}${open ? " is-open" : ""}`}
       aria-label="Zeitkonto"
     >
       <header className="konto-head">
         <span className="konto-title">Konto</span>
-        <span className="konto-state">{debt ? "Schulden offen" : "Zeit übrig"}</span>
+        <span className="konto-head-right">
+          <span className="konto-state">{debt ? "Schulden offen" : "Zeit übrig"}</span>
+          {onStats && (
+            <button type="button" className="icon-btn konto-stats" aria-label="Statistik öffnen" onClick={onStats}>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M5 19V10m7 9V5m7 14v-6" />
+              </svg>
+            </button>
+          )}
+        </span>
       </header>
 
       <Ring frac={ringFraction(view)} tone={debt ? "red" : "lime"}>
@@ -81,33 +111,49 @@ export function AccountCard({ view }: { view: AccountView | null }) {
         <span className="ring-sub">{debt ? accountSubtitle(view) : "für TikTok & Co."}</span>
       </Ring>
 
-      <p className={`konto-sentence${debt ? " is-debt" : ""}`}>{debtSentence(view)}</p>
-
-      <div
-        className={`konto-bar tone-${tone}`}
-        role="progressbar"
-        aria-label={debt ? "Schulden am Maximum" : "Tageslimit genutzt"}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(bar * 100)}
+      <button
+        type="button"
+        className={`konto-line${debt ? " is-debt" : ""}`}
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
       >
-        <span className="konto-bar-fill" style={{ width: `${Math.round(bar * 100)}%` }} />
-      </div>
-      <p className="konto-bar-label">
-        {debt
-          ? `${view.debt} von ${Math.max(view.maxDebt ?? 0, view.debt)} Min Schulden erlaubt`
-          : `${view.used} von ${view.allowed} Min genutzt`}
-      </p>
+        <span>{accountLine(view)}</span>
+        <span className="konto-line-go" aria-hidden="true">
+          {open ? "Details schließen" : "Details"}
+        </span>
+      </button>
 
-      <div className="konto-rows">
-        {lines.map((line, index) => (
-          <Row key={line.label} line={line} index={index} />
-        ))}
-      </div>
+      {open && (
+        <div className="konto-details">
+          <p className={`konto-sentence${debt ? " is-debt" : ""}`}>{debtSentence(view)}</p>
 
-      <p className="tiny">
-        Graue Zeilen zählen nicht mit – sie zeigen, was morgen abgeht. Nutzung bezahlt keine Schulden.
-      </p>
+          <div
+            className={`konto-bar tone-${tone}`}
+            role="progressbar"
+            aria-label={debt ? "Schulden am Maximum" : "Tageslimit genutzt"}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(bar * 100)}
+          >
+            <span className="konto-bar-fill" style={{ width: `${Math.round(bar * 100)}%` }} />
+          </div>
+          <p className="konto-bar-label">
+            {debt
+              ? `${view.debt} von ${Math.max(view.maxDebt ?? 0, view.debt)} Min Schulden erlaubt`
+              : `${view.used} von ${view.allowed} Min genutzt`}
+          </p>
+
+          <div className="konto-rows">
+            {lines.map((line, index) => (
+              <Row key={line.label} line={line} index={index} />
+            ))}
+          </div>
+
+          <p className="tiny">
+            Graue Zeilen zählen nicht mit – sie zeigen, was morgen abgeht. Nutzung bezahlt keine Schulden.
+          </p>
+        </div>
+      )}
     </section>
   );
 }

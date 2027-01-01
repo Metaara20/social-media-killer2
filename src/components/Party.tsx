@@ -22,7 +22,7 @@ import { tapFeedback } from "../lib/haptics";
  * break, no night lock. The minutes are credited back afterwards, so a party
  * never becomes debt and never breaks the streak.
  */
-export function PartyCard() {
+export function PartyCard({ openSignal = 0 }: { openSignal?: number }) {
   const state = useApp();
   const native = isNativeApp();
   const now = useNow(1000);
@@ -39,6 +39,14 @@ export function PartyCard() {
   const usedThisWeek = partiesThisWeek(state.partyLog, dayKey());
   const max = state.settings.partyMaxPerWeek;
   const allowed = canStartParty(state.partyLog, dayKey(), max);
+
+  // A tile on Home can ask for the sheet without being the sheet itself.
+  useEffect(() => {
+    if (openSignal <= 0) return;
+    setOpen(true);
+    setUntil(0);
+    setNotice("");
+  }, [openSignal]);
 
   useEffect(() => {
     if (!party) {
@@ -114,7 +122,7 @@ export function PartyCard() {
   return (
     <div className="party-block">
       <button
-        className="party-btn"
+        className="party-btn party-line-btn"
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => {
@@ -124,7 +132,7 @@ export function PartyCard() {
           setNotice("");
         }}
       >
-        🎉 Party
+        🎉 Party starten …
       </button>
 
       {open &&

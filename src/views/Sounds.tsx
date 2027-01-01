@@ -1,7 +1,19 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { DangerAction } from "../components/Safety";
 import { CollectionsCard } from "./SoundCollections";
-import { downloadTikTokSound, isNativeApp, saveSoundToPhone, sharedFileUrl, takeSharedMedia } from "../lib/guard";
+import {
+  blobToBase64,
+  downloadTikTokSound,
+  isNativeApp,
+  nativeSoundPlay,
+  nativeSoundResume,
+  nativeSoundStatus,
+  nativeSoundStop,
+  saveSoundToPhone,
+  sharedFileUrl,
+  takeSharedMedia,
+  type NativeSoundTrack,
+} from "../lib/guard";
 import {
   MIN_CLIP_SECONDS,
   analyzeClip,
@@ -37,6 +49,7 @@ interface Queue {
  * or free sounds belong here.
  */
 export function SoundsView({ onBack }: { onBack: () => void }) {
+  const native = isNativeApp();
   const [sounds, setSounds] = useState<StoredSound[] | null>(null);
   const soundsRef = useRef<StoredSound[] | null>(null);
   const [openId, setOpenId] = useState("");
@@ -88,20 +101,25 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     };
   }, []);
 
-  // Leaving the screen stops the sound and frees the file link.
+  // Leaving the screen stops the sound and frees the file link. In the
+  // Android app the native player also runs while the screen is off; only
+  // this screen's unmount stops it.
   useEffect(() => {
-    audioRef.current = new Audio();
+    if (!native) audioRef.current = new Audio();
     return () => {
       tokenRef.current += 1;
+      if (native) void nativeSoundStop();
       audioRef.current?.pause();
       audioRef.current = null;
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       urlRef.current = "";
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const stopPlayback = () => {
     tokenRef.current += 1;
+    if (native) void nativeSoundStop();
     const audio = audioRef.current;
     const current = queueRef.current;
     const sound = current ? soundsRef.current?.find((item) => item.id === current.ids[current.index]) : undefined;
@@ -115,8 +133,6 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
 
   /** Loads the sound at startIndex (skipping missing ones) and plays it. */
   const playFrom = async (ids: string[], startIndex: number, label: string) => {
-    const audio = audioRef.current;
-    if (!audio) return;
     let index = Math.max(0, startIndex);
     while (index < ids.length && !soundsRef.current?.some((item) => item.id === ids[index])) index += 1;
     if (index >= ids.length) {
@@ -125,6 +141,52 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     }
     const sound = soundsRef.current?.find((item) => item.id === ids[index]);
     if (!sound) return;
+
+    // Android app: hand the queue to the background player. It keeps playing
+    // with the screen off and shows the lock screen line and notification.
+    if (native) {
+      const token = ++tokenRef.current;
+      setError("");
+      try {
+        const queueSounds = ids
+          .map((id) => soundsRef.current?.find((item) => item.id === id))
+          .filter((item): item is StoredSound => Boolean(item));
+        const nativeIndex = Math.max(0, queueSounds.findIndex((item) => item.id === sound.id));
+        const tracks: NativeSoundTrack[] = [];
+        for (const item of queueSounds) {
+          tracks.push({
+            id: item.id,
+            name: item.name,
+            type: item.blob.type || "audio/mpeg",
+            data: await blobToBase64(item.blob),
+            startMs: Math.round(item.start * 1000),
+            endMs: Math.round(item.end * 1000),
+          });
+          if (token !== tokenRef.current) return;
+        }
+        const ok = await nativeSoundPlay(
+          tracks,
+          nativeIndex,
+          sound.loop && queueSounds.length === 1,
+          label || "Sounds",
+        );
+        if (token !== tokenRef.current) return;
+        if (!ok) throw new Error("Diese Datei lässt sich nicht abspielen.");
+        const next: Queue = { ids: queueSounds.map((item) => item.id), index: nativeIndex, label };
+        lastRef.current = next;
+        setQueue(next);
+        setPosition(sound.start);
+      } catch (failure) {
+        if (token !== tokenRef.current) return;
+        queueRef.current = null;
+        setQueueState(null);
+        setError(failure instanceof Error ? failure.message : "Diese Datei lässt sich nicht abspielen.");
+      }
+      return;
+    }
+
+    const audio = audioRef.current;
+    if (!audio) return;
     const token = ++tokenRef.current;
     try {
       audio.pause();
@@ -183,6 +245,14 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   };
 
   const resume = () => {
+    if (native) {
+      if (queueRef.current) void nativeSoundResume();
+      else {
+        const last = lastRef.current;
+        if (last) void playFrom(last.ids, last.index, last.label);
+      }
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
     if (queueRef.current) {
@@ -198,7 +268,9 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   actionsRef.current = { resume, stop: stopPlayback, next: () => skip(1), prev: () => skip(-1) };
 
   // Play, pause, next and previous from the lock screen, the shade and Bluetooth.
+  // In the Android app the native background player owns the lock screen line.
   useEffect(() => {
+    if (native) return;
     if (!("mediaSession" in navigator)) return;
     const session = navigator.mediaSession;
     const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
@@ -227,6 +299,7 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
 
   // The line the lock screen shows for the sound that plays right now.
   useEffect(() => {
+    if (native) return;
     if (!("mediaSession" in navigator)) return;
     const session = navigator.mediaSession;
     const sound = playing ? soundsRef.current?.find((item) => item.id === playing) : undefined;
@@ -248,8 +321,9 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   }, [playing, queueLabel]);
 
   // While a clip plays: show the position and stop (or loop/continue) at the end.
+  // Browser only; the Android app asks its background player instead.
   useEffect(() => {
-    if (!playing) return;
+    if (native || !playing) return;
     const id = window.setInterval(() => {
       const audio = audioRef.current;
       const current = queueRef.current;
@@ -273,6 +347,43 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     }, 50);
     return () => window.clearInterval(id);
   }, [playing]);
+
+  // Android app: the native player chooses the next sound on its own. Poll
+  // it for the position and the current track so the list stays in step.
+  useEffect(() => {
+    if (!native || !playing) return;
+    let alive = true;
+    let busy = false;
+    const id = window.setInterval(() => {
+      if (busy) return;
+      busy = true;
+      void nativeSoundStatus()
+        .then((status) => {
+          if (!alive) return;
+          const current = queueRef.current;
+          if (!current) return;
+          if (!status || !status.active) {
+            queueRef.current = null;
+            setQueueState(null);
+            setPosition(0);
+            return;
+          }
+          const nextIndex = Math.min(Math.max(0, status.index), current.ids.length - 1);
+          if (nextIndex !== current.index) setQueue({ ...current, index: nextIndex });
+          const sound = soundsRef.current?.find((item) => item.id === current.ids[nextIndex]);
+          if (sound) setPosition(Math.min(sound.end, Math.max(sound.start, status.positionMs / 1000)));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          busy = false;
+        });
+    }, 250);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [native, playing]);
 
   /** Plays a collection from its first sound; a second tap stops it. */
   const playCollection = (collection: StoredCollection) => {
@@ -653,6 +764,11 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         </p>
         <p className="tiny">
           Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.
+        </p>
+        <p className="tiny">
+          In der Android-App läuft ein Sound weiter, wenn der Bildschirm aus ist oder du eine andere App öffnest. In der
+          Benachrichtigung kannst du pausieren, weiterblättern oder stoppen. Tippst du in der App auf „Zurück“, endet
+          der Sound.
         </p>
       </section>
     </div>

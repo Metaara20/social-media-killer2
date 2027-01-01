@@ -3,6 +3,8 @@ import { AccountCard } from "../components/AccountCard";
 import { ReadyCheck } from "../components/ReadyCheck";
 import { DailyPlanCard } from "../components/DailyPlanCard";
 import { PartyCard } from "../components/Party";
+import { ZeitHolen } from "../components/ZeitHolen";
+import { Card } from "../components/Card";
 import { accountView } from "../lib/accountView";
 import { balanceOf, dayKey, debtOf, noteStreak, recordBorrowed, todayOf, useApp } from "../lib/store";
 import {
@@ -18,6 +20,9 @@ import { dateShort } from "../lib/format";
 import { tapFeedback } from "../lib/haptics";
 import { VI_ITEMS } from "../data/vi";
 import { buildDayPlan } from "../lib/learn";
+import { HOME_TILES } from "../lib/homeLayout";
+import { openPlanItems, readPlanCache } from "../lib/dailyPlan";
+import type { HomeTileId } from "../lib/types";
 import {
   borrowMinutes,
   guardDebug,
@@ -29,10 +34,13 @@ import {
 } from "../lib/guard";
 
 /**
- * One screen, three things: how much time is left, train, borrow. In the
- * Android app the guard owns the account, so this view only displays its
- * numbers — it never adds up a second budget of its own. The ring carries the
- * only big number on the screen.
+ * Home in three quiet zones:
+ *   NOW   – the ring and one short line. Tapping the line opens the details.
+ *   TODAY – one compact "Heute" card (plan + series with the week strip).
+ *   DO    – exactly two big buttons: Trainieren and Zeit holen, then the
+ *           small tiles and the slim party line.
+ * In the Android app the guard owns the account, so this view only displays
+ * its numbers — it never adds up a second budget of its own.
  */
 export function HomeView({
   onTrain,
@@ -41,6 +49,7 @@ export function HomeView({
   onStats,
   onTasks,
   onSounds,
+  onZeit,
 }: {
   onTrain: () => void;
   onBorrowed?: () => void;
@@ -48,6 +57,8 @@ export function HomeView({
   onStats?: () => void;
   onTasks?: () => void;
   onSounds?: () => void;
+  /** Bumped when the Android shortcut "Zeit holen" asks for the sheet. */
+  onZeit?: number;
 }) {
   const state = useApp();
   const day = todayOf(state);
@@ -55,6 +66,12 @@ export function HomeView({
   const [debug, setDebug] = useState<GuardDebug | null>(null);
   const [guardDays, setGuardDays] = useState<GuardDayStat[]>([]);
   const [notice, setNotice] = useState("");
+  const [zeitOpen, setZeitOpen] = useState(false);
+  const [partySignal, setPartySignal] = useState(0);
+
+  useEffect(() => {
+    if (onZeit && onZeit > 0) setZeitOpen(true);
+  }, [onZeit]);
 
   useEffect(() => {
     if (!native) return;
@@ -136,7 +153,6 @@ export function HomeView({
       })();
 
   const blocked = measured ? (debug?.borrowed ?? 0) + 15 > settings.maxDebt : day.borrowed + 15 > settings.maxDebt;
-
 
   // The streak comes from the guard on the phone. In the browser it is built
   // from the days that really have a record, so a fresh install starts at 0.
@@ -235,15 +251,91 @@ export function HomeView({
         ? `${learnPlan.fresh.length} neue · ${learnPlan.reviews.length + learnPlan.practice.length} Wiederholungen · ≈ 5 Min`
         : "Heute nichts offen";
 
+  // What is switched on and in which order. "Ruhiger Modus" leaves only the
+  // ring, today's plan and the two big buttons.
+  const calm = settings.homeCalm;
+  const hidden = settings.homeHidden ?? [];
+  const order = settings.homeOrder ?? ["today", "streak", "tiles", "party"];
+  const shownToday = calm || !hidden.includes("today");
+  const shownStreak = !calm && settings.goalEnabled && !hidden.includes("streak");
+  const shownTiles = !calm && !hidden.includes("tiles");
+  const shownParty = !calm && !hidden.includes("party");
+  const tileIds: HomeTileId[] = settings.homeTiles ?? [];
+  const tileLabel = (id: HomeTileId) => HOME_TILES.find((tile) => tile.id === id)?.label ?? id;
+  const hasTasks = settings.notionPlan.trim().length > 0 || openPlanItems(readPlanCache()?.items ?? []).length > 0;
+
+  const runTile = (id: HomeTileId) => {
+    tapFeedback(8);
+    if (id === "learn") onLearn?.();
+    else if (id === "tasks") onTasks?.();
+    else if (id === "sounds") onSounds?.();
+    else if (id === "stats") onStats?.();
+    else if (id === "party") {
+      if (shownParty) setPartySignal((value) => value + 1);
+    } else if (id === "borrow") void borrow();
+  };
+
   return (
     <div className="view home-view">
-      <ReadyCheck />
-      <AccountCard view={view} />
-      <DailyPlanCard />
+      {/* NOW – ring and one plain line. Nothing else above it. */}
+      <div className="home-now">
+        <ReadyCheck />
+        <AccountCard view={view} onStats={onStats} />
+      </div>
 
-      <div className="home-actions">
+      {/* TODAY – the compact plan and the series, in the saved order. */}
+      <div className="home-today">
+        {order
+          .filter((id) => (id === "today" ? shownToday : id === "streak" ? shownStreak : false))
+          .map((id) =>
+            id === "today" ? (
+              <DailyPlanCard key="today" onAll={onTasks} />
+            ) : (
+              <Card
+                key="streak"
+                variant="plain"
+                className={`streak-section${celebrate ? " milestone" : ""}`}
+                aria-label="Serie"
+              >
+                <div className="row-between">
+                  <span className="label">Serie</span>
+                  <span className="streak-count">{streakLine}</span>
+                </div>
+                <div className="streak-line-row">
+                  <span className="streak-flame" aria-hidden="true">
+                    🔥
+                  </span>
+                  <div className="streak-text">
+                    <b>{streakLabel(streak.count)}</b>
+                    {streak.count > 0 && <small>Beste Serie: {streak.best}</small>}
+                  </div>
+                </div>
+                {strip.length > 0 && (
+                  <div className="week-strip" role="group" aria-label="Diese Woche">
+                    {strip.map((cell) => (
+                      <button
+                        key={cell.day}
+                        type="button"
+                        className={`week-dot ${cell.mark}`}
+                        onClick={() => onStats?.()}
+                        aria-label={`${cell.day}: ${cell.mark}`}
+                        title={cell.day}
+                      >
+                        {cell.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {streak.broke && <p className="streak-note">{streakNote(streak)}</p>}
+              </Card>
+            ),
+          )}
+      </div>
+
+      {/* DO – exactly one primary and one secondary action. */}
+      <section className="home-do" aria-label="Loslegen">
         <button
-          className="btn primary home-train"
+          className="btn primary home-primary"
           onClick={() => {
             tapFeedback(12);
             onTrain();
@@ -252,66 +344,49 @@ export function HomeView({
           Trainieren
         </button>
         <button
-          className="btn primary home-learn"
+          className="btn secondary home-secondary"
           onClick={() => {
-            tapFeedback(12);
-            onLearn?.();
+            tapFeedback(8);
+            setZeitOpen(true);
           }}
         >
-          <span className="home-learn-title">Vietnamesisch üben</span>
-          <small className="home-learn-sub">{learnLine}</small>
+          Zeit holen
         </button>
-        <button className="btn ghost home-borrow" disabled={blocked} onClick={() => void borrow()}>
-          {blocked ? "Schuldenlimit erreicht" : "15 Min borgen"}
-        </button>
-        {settings.notionPlan.trim() && (
-          <button className="btn primary home-tasks" onClick={() => onTasks?.()}>
-            To-Do-Aufgaben
-          </button>
-        )}
-        <button className="btn ghost home-sounds" onClick={() => onSounds?.()}>
-          Sounds
-        </button>
-      </div>
+      </section>
 
-      {settings.goalEnabled && (
-        <section
-          className={`streak-card${streak.count > 0 ? " on" : ""}${celebrate ? " milestone" : ""}`}
-          aria-label="Serie"
-        >
-          <span className="streak-flame" aria-hidden="true">
-            🔥
-          </span>
-          <div className="streak-text">
-            <b>{streakLabel(streak.count)}</b>
-            <small>{streak.count > 0 ? `Beste Serie: ${streak.best}` : streakNote(streak)}</small>
-            <small className="streak-count">{streakLine}</small>
-            {strip.length > 0 && (
-              <div className="week-strip" role="group" aria-label="Diese Woche">
-                {strip.map((cell) => (
-                  <button
-                    key={cell.day}
-                    type="button"
-                    className={`week-dot ${cell.mark}`}
-                    onClick={() => onStats?.()}
-                    aria-label={`${cell.day}: ${cell.mark}`}
-                    title={cell.day}
-                  >
-                    {cell.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
+      {shownTiles && tileIds.length > 0 && (
+        <div className="home-tiles" role="group" aria-label="Mehr vom Tag">
+          {tileIds.map((id) => (
+            <button
+              key={id}
+              type="button"
+              className="home-tile"
+              disabled={id === "borrow" && blocked}
+              title={id === "borrow" && blocked ? "Schuldenlimit erreicht" : undefined}
+              onClick={() => runTile(id)}
+            >
+              {tileLabel(id)}
+            </button>
+          ))}
+        </div>
       )}
 
-      {settings.goalEnabled && streak.broke && <p className="streak-note">{streakNote(streak)}</p>}
-
-      <PartyCard />
+      {shownParty && <PartyCard openSignal={partySignal} />}
 
       {notice && <div className="banner">{notice}</div>}
       <p className="home-date">{dateShort(dayKey())}</p>
+
+      <ZeitHolen
+        open={zeitOpen}
+        onClose={() => setZeitOpen(false)}
+        native={native}
+        blocked={blocked}
+        hasTasks={hasTasks}
+        learnLine={learnLine}
+        onLearn={() => onLearn?.()}
+        onTasks={() => onTasks?.()}
+        onBorrow={() => void borrow()}
+      />
     </div>
   );
 }

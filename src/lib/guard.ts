@@ -227,6 +227,12 @@ interface GuardApi {
   takeSharedMedia(): Promise<SharedMedia>;
   downloadTikTokSound(options: { text: string }): Promise<SharedMedia>;
   saveSound(options: { name: string; type: string; data: string }): Promise<SavedSound>;
+  soundPlay(options: { tracks: string; index: number; loop: boolean; label: string }): Promise<{ ok?: boolean }>;
+  soundPause(): Promise<void>;
+  soundResume(): Promise<void>;
+  soundStop(): Promise<void>;
+  soundStatus(): Promise<NativeSoundStatus>;
+  creditPlanTask(options: { id: string; bonus: number }): Promise<{ ok?: boolean; minutes?: number }>;
   openLastBlocked(): Promise<void>;
   refresh(): Promise<void>;
   resetAccount(): Promise<void>;
@@ -792,7 +798,81 @@ export interface SavedSound {
   message?: string;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
+/** One sound as the native background player needs it. */
+export interface NativeSoundTrack {
+  id: string;
+  name: string;
+  /** MIME type, e.g. audio/mpeg. */
+  type: string;
+  /** The whole file as base64. */
+  data: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** What the native background player reports right now. */
+export interface NativeSoundStatus {
+  active: boolean;
+  paused: boolean;
+  /** Position of the running track in the queue it was given. */
+  index: number;
+  positionMs: number;
+  title: string;
+  label: string;
+  loop: boolean;
+}
+
+/** Plays one sound or a collection in the phone's background player. */
+export async function nativeSoundPlay(
+  tracks: NativeSoundTrack[],
+  index: number,
+  loop: boolean,
+  label: string,
+): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const result = await Guard.soundPlay({ tracks: JSON.stringify(tracks), index, loop, label });
+    return result?.ok !== false;
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeSoundPause(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundPause().catch(() => undefined);
+}
+
+export async function nativeSoundResume(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundResume().catch(() => undefined);
+}
+
+export async function nativeSoundStop(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundStop().catch(() => undefined);
+}
+
+export async function nativeSoundStatus(): Promise<NativeSoundStatus | null> {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = (await Guard.soundStatus()) as Partial<NativeSoundStatus> | null;
+    if (!raw || typeof raw !== "object") return null;
+    return {
+      active: raw.active === true,
+      paused: raw.paused === true,
+      index: typeof raw.index === "number" ? Math.round(raw.index) : 0,
+      positionMs: typeof raw.positionMs === "number" ? Math.max(0, Math.round(raw.positionMs)) : 0,
+      title: `${raw.title ?? ""}`,
+      label: `${raw.label ?? ""}`,
+      loop: raw.loop === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -804,6 +884,26 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(new Error("read"));
     reader.readAsDataURL(blob);
   });
+}
+
+/**
+ * Credits a Daily Plan task in the guard after Notion confirmed the tick in
+ * the app. Returns the minutes the account got (0 when the daily cap is
+ * reached or the task already paid today). The lock screen flow uses the
+ * same rule.
+ */
+export async function creditPlanTaskInGuard(id: string, bonus: number): Promise<number> {
+  if (!isNativeApp()) return 0;
+  try {
+    const result = await Guard.creditPlanTask({
+      id,
+      bonus: Math.max(0, Math.min(30, Math.round(bonus))),
+    });
+    const minutes = Number(result?.minutes ?? 0);
+    return Number.isFinite(minutes) ? Math.max(0, Math.round(minutes)) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** Saves a sound as a file: in the phone's Download folder, or as a browser download. */

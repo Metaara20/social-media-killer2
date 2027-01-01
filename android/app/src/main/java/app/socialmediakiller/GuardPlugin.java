@@ -571,6 +571,57 @@ public class GuardPlugin extends Plugin {
         call.resolve(SoundFile.save(getContext(), name, type, data));
     }
 
+    /** Starts background playback of one sound or a whole collection. */
+    @PluginMethod
+    public void soundPlay(PluginCall call) {
+        String tracks = call.getString("tracks", "[]");
+        Integer index = call.getInt("index", 0);
+        Boolean loop = call.getBoolean("loop", false);
+        String label = call.getString("label", "Sounds");
+        SoundService.play(
+                getContext(),
+                tracks,
+                index == null ? 0 : index,
+                loop != null && loop,
+                label == null ? "Sounds" : label);
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        call.resolve(result);
+    }
+
+    /** Pause keeps the place; resume continues from there. */
+    @PluginMethod
+    public void soundPause(PluginCall call) {
+        SoundService.pause(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void soundResume(PluginCall call) {
+        SoundService.resume(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void soundStop(PluginCall call) {
+        SoundService.stop(getContext());
+        call.resolve();
+    }
+
+    /** What plays right now: active, paused, index, position, title. */
+    @PluginMethod
+    public void soundStatus(PluginCall call) {
+        call.resolve(SoundService.status());
+    }
+
+    /** Credits a Daily Plan task after the app got Notion's confirmation. */
+    @PluginMethod
+    public void creditPlanTask(PluginCall call) {
+        String id = call.getString("id", "");
+        Integer bonus = call.getInt("bonus", -1);
+        call.resolve(GuardService.creditPlanTask(getContext(), id, bonus == null ? -1 : bonus));
+    }
+
 
     /** "15 Min borgen" from the app itself, with the same debt limit as the lock screen. */
     @PluginMethod

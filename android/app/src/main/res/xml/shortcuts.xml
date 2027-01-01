@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press shortcuts on the app icon. Both use the existing tab request:
+     "train" opens the camera right away, "zeit" opens the "Zeit holen" choice. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="train"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_train"
+        android:shortcutLongLabel="@string/shortcut_train"
+        android:shortcutDisabledMessage="@string/shortcut_train">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.socialmediakiller"
+            android:targetClass="app.socialmediakiller.MainActivity">
+            <extra
+                android:name="shortcut"
+                android:value="train" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="zeit"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_zeit"
+        android:shortcutLongLabel="@string/shortcut_zeit"
+        android:shortcutDisabledMessage="@string/shortcut_zeit">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.socialmediakiller"
+            android:targetClass="app.socialmediakiller.MainActivity">
+            <extra
+                android:name="shortcut"
+                android:value="zeit" />
+        </intent>
+    </shortcut>
+</shortcuts>

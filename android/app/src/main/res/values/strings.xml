@@ -4,4 +4,6 @@
     <string name="title_activity_main">Social Media Killer</string>
     <string name="package_name">app.socialmediakiller</string>
     <string name="custom_url_scheme">app.socialmediakiller</string>
+    <string name="shortcut_train">Trainieren</string>
+    <string name="shortcut_zeit">Zeit holen</string>
 </resources>

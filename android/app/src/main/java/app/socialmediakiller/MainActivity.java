@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         handleTrainRequest(getIntent());
         handleShare(getIntent());
+        handleShortcut(getIntent());
         askForCamera();
     }
 
@@ -29,6 +30,22 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         handleTrainRequest(intent);
         handleShare(intent);
+        handleShortcut(intent);
+    }
+
+    /**
+     * A long-press shortcut on the app icon ("Trainieren", "Zeit holen") asks
+     * for a tab through the same request the lock screen uses. The web layer
+     * reads it (takeOpenTab) and opens the tab or the "Zeit holen" choice.
+     */
+    private void handleShortcut(Intent intent) {
+        if (intent == null) return;
+        String shortcut = intent.getStringExtra("shortcut");
+        if (shortcut == null || shortcut.isEmpty()) return;
+        // The same intent comes back when Android restores the activity; take it once.
+        intent.removeExtra("shortcut");
+        if ("train".equals(shortcut)) GuardService.requestTab(this, "train");
+        else if ("zeit".equals(shortcut)) GuardService.requestTab(this, "zeit");
     }
 
     /** A video or sound shared from another app (e.g. TikTok) opens the sound area. */

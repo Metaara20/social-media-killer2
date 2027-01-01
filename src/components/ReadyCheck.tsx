@@ -82,11 +82,21 @@ function rowsOf(status: GuardStatus): ReadyRow[] {
   ];
 }
 
+const WEB_ROWS: { id: string; label: string; hint: string }[] = [
+  { id: "usage", label: "Nutzungszugriff", hint: "Erkennt, welche App gerade offen ist." },
+  { id: "overlay", label: "Über andere Apps zeichnen", hint: "Zeigt Tor und Sperrbild." },
+  { id: "notifications", label: "Benachrichtigungen", hint: "Hinweise und Erinnerungen." },
+  { id: "battery", label: "Akku-Optimierung aus", hint: "Hält den Wächter am Laufen." },
+  { id: "running", label: "Wächter läuft", hint: "Zählt die Minuten in den Apps." },
+];
+
 /**
- * "Alles aktiv?": the quick health check on Home. It opens once after the
- * first start and stays as a small banner while anything is missing.
+ * "Alles aktiv?": the quick health check.
+ * - variant "banner" (default, on Home): a slim banner only while something
+ *   is missing. Tapping it opens the list.
+ * - variant "page" (on Mehr): the same list inline, always visible.
  */
-export function ReadyCheck() {
+export function ReadyCheck({ variant = "banner" }: { variant?: "banner" | "page" }) {
   const native = isNativeApp();
   const [status, setStatus] = useState<GuardStatus | null>(null);
   const [open, setOpen] = useState(false);
@@ -117,11 +127,77 @@ export function ReadyCheck() {
   }, [native]);
 
   useEffect(() => {
-    if (!native || !status || wasSeen) return;
+    if (variant !== "banner" || !native || !status || wasSeen) return;
     setOpen(true);
     markSeen();
     setWasSeen(true);
-  }, [native, status, wasSeen]);
+  }, [variant, native, status, wasSeen]);
+
+  if (variant === "page") {
+    if (!native) {
+      return (
+        <section className="card ready-page" aria-label="Hilfe und Start-Check">
+          <span className="label">Hilfe / Start-Check</span>
+          <p className="note">
+            Diese Website zeigt nur die Zeit. Auf dem Handy zählt und sperrt die Android-App. Dafür braucht sie:
+          </p>
+          <div className="ready-rows">
+            {WEB_ROWS.map((row) => (
+              <div className="ready-row" key={row.id}>
+                <span className="ready-dot" aria-hidden="true" />
+                <span className="ready-text">
+                  <b>{row.label}</b>
+                  <small>{row.hint}</small>
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className="tiny">Die App findest du in den Einstellungen unter „Über“.</p>
+        </section>
+      );
+    }
+    if (!status) {
+      return (
+        <section className="card ready-page" aria-label="Hilfe und Start-Check">
+          <span className="label">Hilfe / Start-Check</span>
+          <p className="note">Prüfe Berechtigungen …</p>
+        </section>
+      );
+    }
+    const rows = rowsOf(status);
+    const missing = rows.filter((row) => !row.ok);
+    return (
+      <section className="card ready-page" aria-label="Hilfe und Start-Check">
+        <div className="row-between">
+          <span className="label">Hilfe / Start-Check</span>
+          <span className={`pill ${missing.length > 0 ? "danger" : ""}`}>
+            {missing.length === 0 ? "Alles aktiv" : `${missing.length} offen`}
+          </span>
+        </div>
+        <p className="note">Diese Punkte braucht der Wächter, damit er die Zeit zählt und das Tor zeigt.</p>
+        <div className="ready-rows">
+          {rows.map((row) => (
+            <div className={`ready-row ${row.ok ? "ok" : "missing"}`} key={row.id}>
+              <span className="ready-dot" aria-hidden="true" />
+              <span className="ready-text">
+                <b>{row.label}</b>
+                <small>{row.ok ? "Aktiv" : row.hint}</small>
+              </span>
+              {!row.ok && (
+                <button className="btn ghost ready-btn" onClick={row.action}>
+                  {row.actionLabel}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+        <p className="tiny">
+          Eine Bedienungshilfe braucht die App nicht: der Wächter liest den Nutzungszugriff und zeichnet das Tor über
+          andere Apps.
+        </p>
+      </section>
+    );
+  }
 
   if (!native || !status) return null;
   const rows = rowsOf(status);
@@ -134,7 +210,7 @@ export function ReadyCheck() {
           <b>
             Noch {missing.length} {missing.length === 1 ? "Punkt" : "Punkte"} offen
           </b>
-          <span>Alle Funktionen des Wächters sind noch nicht aktiv. Antippen für die Liste.</span>
+          <span>Der Wächter ist noch nicht vollständig aktiv. Antippen für die Liste.</span>
         </button>
       )}
       {open && (

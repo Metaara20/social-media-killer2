@@ -87,6 +87,36 @@ public class GuardService extends Service {
     private static final int BREATH_INHALE_SECONDS = 4;
     private static final int BREATH_CYCLE_SECONDS = 10;
 
+    /*
+     * Semantic colours, the same tokens as the web app (src/styles.css).
+     *   accent  lime     only the primary action and a "done" mark
+     *   warn    amber    attention, approaching a limit
+     *   danger  red      debt, lock, destructive
+     *   info    blue-grey neutral info and secondary actions
+     * Everything else is ink (text), muted (captions) or a surface.
+     */
+    private static final String C_BG = "#07070A";
+    private static final String C_SCRIM = "#FA0A0A0B";
+    private static final String C_SURFACE = "#17171B";
+    private static final String C_SURFACE_2 = "#1B1B20";
+    private static final String C_OVERLAY = "#33111115";
+    private static final String C_BORDER = "#3A3A44";
+    private static final String C_INK = "#F6F6F1";
+    private static final String C_INK_2 = "#DCDCE4";
+    private static final String C_MUTED = "#9A9AA4";
+    private static final String C_DISABLED = "#6E6E78";
+    private static final String C_ON_ACCENT = "#0A0A0B";
+    private static final String C_ACCENT = "#C8FA4B";
+    private static final String C_ACCENT_SOFT = "#14C8FA4B";
+    private static final String C_WARN = "#FFC247";
+    private static final String C_DANGER = "#FF5A45";
+    private static final String C_INFO = "#9FB4CC";
+    private static final String C_INFO_SOFT = "#149FB4CC";
+
+    private static int c(String hex) {
+        return Color.parseColor(hex);
+    }
+
     private static boolean running = false;
     /** The live service, so a config change can re-evaluate immediately. */
     private static volatile GuardService instance = null;
@@ -326,6 +356,71 @@ public class GuardService extends Service {
                 .apply();
         overlayDirty = true;
         refresh(context);
+    }
+
+    /**
+     * Credits one Daily Plan task after the app already got Notion's
+     * confirmation. Same rules as the lock screen flow: own or global bonus,
+     * daily cap, each task pays once a day, and the minutes go to freeCredit
+     * (debt first). The task leaves the guard's open list, so the lock screen
+     * cannot pay it a second time.
+     */
+    public static JSObject creditPlanTask(Context context, String taskId, int bonus) {
+        SharedPreferences store = prefs(context);
+        JSObject result = new JSObject();
+        result.put("ok", false);
+        result.put("minutes", 0);
+        String id = taskId == null ? "" : taskId.trim();
+        if (id.isEmpty()) return result;
+        int b = bonus >= 0
+                ? Math.max(0, Math.min(30, bonus))
+                : Math.max(0, Math.min(15, store.getInt("planBonus", PlanCredit.BONUS_DEFAULT)));
+        int cap = Math.max(0, Math.min(60, store.getInt("planMaxMinutes", PlanCredit.MAX_MINUTES_PER_DAY_DEFAULT)));
+        String today = dayKey();
+        int already = 0;
+        List<String> paid = new ArrayList<>();
+        if (today.equals(store.getString("planPaidDay", ""))) {
+            already = Math.max(0, store.getInt("planCreditToday", 0));
+            try {
+                JSONArray array = new JSONArray(store.getString("planPaidIds", "[]"));
+                for (int index = 0; index < array.length(); index++) {
+                    String paidId = array.optString(index, "");
+                    if (!paidId.isEmpty()) paid.add(paidId);
+                }
+            } catch (Exception ignored) {
+                paid.clear();
+            }
+        }
+        PlanCredit.Result plan = PlanCredit.plan(id, paid, already, b, cap);
+        int give = plan.minutes;
+        SharedPreferences.Editor editor = store.edit()
+                .putString("planPaidDay", today)
+                .putInt("planCreditToday", already + give)
+                .putString("planPaidIds", new JSONArray(plan.paidIds).toString());
+        if (give > 0) {
+            editor.putInt("freeCredit", Math.max(0, store.getInt("freeCredit", 0)) + give);
+        }
+        // A ticked task is done, so the lock screen should not offer it again.
+        JSONArray keep = new JSONArray();
+        try {
+            JSONArray array = new JSONArray(store.getString("planTasks", "[]"));
+            for (int index = 0; index < array.length(); index++) {
+                JSONObject item = array.optJSONObject(index);
+                if (item == null) continue;
+                if (id.equals(item.optString("id", "").trim())) continue;
+                keep.put(item);
+            }
+            editor.putString("planTasks", keep.toString());
+        } catch (Exception ignored) {
+            // a broken cache stays as it is
+        }
+        editor.apply();
+        if (give > 0) recordAlternative(store, "plan", give);
+        overlayDirty = true;
+        refresh(context);
+        result.put("ok", true);
+        result.put("minutes", give);
+        return result;
     }
 
     /** Called when the custom lock wallpaper is picked or removed. */
@@ -1967,9 +2062,9 @@ public class GuardService extends Service {
         view.setAllCaps(false);
         view.setTextSize(15);
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(Color.parseColor("#33111115"));
+        shape.setColor(c(C_OVERLAY));
         shape.setCornerRadius(dp(16));
-        shape.setStroke(dp(1), Color.parseColor("#3A3A44"));
+        shape.setStroke(dp(1), c(C_BORDER));
         view.setBackground(shape);
         return view;
     }
@@ -2028,7 +2123,7 @@ public class GuardService extends Service {
                 .apply();
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#07070A"));
+        root.setBackgroundColor(c(C_BG));
 
         Drawable wallpaper = lockWallpaper();
         if (wallpaper != null) {
@@ -2086,7 +2181,7 @@ public class GuardService extends Service {
         title.setLetterSpacing(-0.03f);
         content.addView(title);
         TextView rule = text(ruleText, 17,
-                Color.parseColor("#DCDCE4"), false);
+                c(C_INK_2), false);
         rule.setGravity(Gravity.START);
         LinearLayout.LayoutParams ruleParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -2095,7 +2190,7 @@ public class GuardService extends Service {
 
         String why = prefs.getString("reason", "");
         if (!why.isEmpty()) {
-            TextView quote = text("„" + why + "“", 18, Color.parseColor("#C8FA4B"), false);
+            TextView quote = text("„" + why + "“", 18, c(C_INK_2), false);
             quote.setGravity(Gravity.START);
             LinearLayout.LayoutParams quoteParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -2105,7 +2200,7 @@ public class GuardService extends Service {
 
         // A time window cannot be bought or trained away.
         if (!windowLock) {
-        Button train = button("💪 Trainieren", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        Button train = button("💪 Trainieren", c(C_ACCENT), c(C_ON_ACCENT));
         train.setTextSize(18);
         train.setOnClickListener(v -> {
             removeOverlay();
@@ -2123,7 +2218,7 @@ public class GuardService extends Service {
         boolean canBorrow = borrowed + BORROW_MINUTES <= maxDebt;
         Button borrowButton = outlineButton(
                 canBorrow ? "⏳ " + BORROW_MINUTES + " Min borgen" : "Schuldenlimit erreicht",
-                canBorrow ? Color.parseColor("#F2F2F5") : Color.parseColor("#6E6E78"));
+                canBorrow ? c(C_INFO) : c(C_DISABLED));
         borrowButton.setEnabled(canBorrow);
         borrowButton.setAlpha(canBorrow ? 1f : 0.5f);
         borrowButton.setOnClickListener(v -> {
@@ -2147,7 +2242,7 @@ public class GuardService extends Service {
 
         addAlternatives(content, group, reason);
 
-        TextView exit = text("Zum Startbildschirm", 14, Color.parseColor("#9A9AA4"), false);
+        TextView exit = text("Zum Startbildschirm", 14, c(C_MUTED), false);
         exit.setPadding(0, dp(20), 0, dp(6));
         exit.setOnClickListener(v -> {
             removeOverlay();
@@ -2175,7 +2270,7 @@ public class GuardService extends Service {
         if (windowLock) {
             // A night or school window keeps only the breath; no minutes can be
             // earned there, so a choice screen would be a dead end.
-            TextView air = text("💧 Atmen", 13, Color.parseColor("#B9B9C2"), false);
+            TextView air = text("💧 Atmen", 13, c(C_INK_2), false);
             air.setPadding(0, dp(16), 0, dp(4));
             air.setOnClickListener(v -> awardAlternative(0, "breath", group));
             content.addView(air, new LinearLayout.LayoutParams(
@@ -2192,7 +2287,7 @@ public class GuardService extends Service {
     }
 
     private void addAltButton(LinearLayout row, String label, Runnable run) {
-        Button view = outlineButton(label, Color.parseColor("#F2F2F5"));
+        Button view = outlineButton(label, c(C_INFO));
         view.setTextSize(12);
         view.setOnClickListener(v -> run.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(46), 1f);
@@ -2201,7 +2296,7 @@ public class GuardService extends Service {
     }
 
     private void addFullAltButton(LinearLayout content, String label, Runnable run) {
-        Button view = outlineButton(label, Color.parseColor("#F2F2F5"));
+        Button view = outlineButton(label, c(C_INFO));
         view.setTextSize(16);
         view.setOnClickListener(v -> run.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -2270,19 +2365,19 @@ public class GuardService extends Service {
         final int[] minutes = {0};
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.setVisibility(View.INVISIBLE);
-        content.addView(text("Kopfrechnen", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Kopfrechnen", 13, c(C_MUTED), false));
 
         final TextView timer = text(gate ? "1 / " + gateTasks : String.valueOf(length), 32,
-                Color.parseColor("#C8FA4B"), true);
+                c(C_INK), true);
         content.addView(timer);
-        final TextView score = text("0 richtig", 14, Color.parseColor("#9A9AA4"), false);
+        final TextView score = text("0 richtig", 14, c(C_MUTED), false);
         content.addView(score);
         final TextView task = text("", 52, Color.WHITE, true);
         task.setPadding(0, dp(18), 0, dp(14));
@@ -2292,11 +2387,11 @@ public class GuardService extends Service {
         // NOT focusable and never asks for the system keyboard. Every digit
         // comes from the in-overlay pad right below it.
         final StringBuilder typed = new StringBuilder();
-        final TextView answerView = text("", 30, Color.parseColor("#C8FA4B"), true);
+        final TextView answerView = text("", 30, c(C_INK), true);
         answerView.setGravity(Gravity.CENTER);
         GradientDrawable answerShape = new GradientDrawable();
         answerShape.setCornerRadius(dp(14));
-        answerShape.setColor(Color.parseColor("#1B1B20"));
+        answerShape.setColor(c(C_SURFACE_2));
         answerView.setBackground(answerShape);
         content.addView(answerView, new LinearLayout.LayoutParams(dp(230), dp(56)));
 
@@ -2311,7 +2406,7 @@ public class GuardService extends Service {
         };
         content.addView(numberPad(typed, onKey, () -> submit[0].run()));
 
-        TextView quit = text("Aufhören", 13, Color.parseColor("#B9B9C2"), false);
+        TextView quit = text("Aufhören", 13, c(C_INK_2), false);
         quit.setPadding(0, dp(16), 0, 0);
         quit.setOnClickListener(v -> {
             if (gate) {
@@ -2324,7 +2419,7 @@ public class GuardService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // 120 sp in the middle; the window is the same one the tasks use.
-        final TextView count = text("3", 120, Color.parseColor("#C8FA4B"), true);
+        final TextView count = text("3", 120, c(C_INK), true);
         FrameLayout.LayoutParams countParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -2510,18 +2605,18 @@ public class GuardService extends Service {
     private void finishMathRound(final Group group, int correct, int minutes) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
-        content.addView(text("Zeit um", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Zeit um", 13, c(C_MUTED), false));
         content.addView(text(correct + " richtig", 42, Color.WHITE, true));
         content.addView(text(minutes > 0 ? "+" + minutes + " Min" : "keine Minuten", 22,
-                Color.parseColor("#C8FA4B"), true));
+                c(C_ACCENT), true));
 
         addFullAltButton(content, "Noch eine Runde", () -> showMathOverlay(group));
-        TextView done = text("Weiter", 14, Color.parseColor("#B9B9C2"), false);
+        TextView done = text("Weiter", 14, c(C_INK_2), false);
         done.setPadding(0, dp(18), 0, dp(4));
         done.setOnClickListener(v -> {
             removeOverlay();
@@ -2540,7 +2635,7 @@ public class GuardService extends Service {
         removeOverlay();
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -2549,7 +2644,7 @@ public class GuardService extends Service {
 
         content.addView(text("Zeit zurückholen", 28, Color.WHITE, true));
         TextView sub = text("Jeder Weg gibt dir Minuten. „Doch nicht“ ist immer da.", 14,
-                Color.parseColor("#9A9AA4"), false);
+                c(C_MUTED), false);
         sub.setPadding(0, dp(10), 0, dp(8));
         content.addView(sub);
 
@@ -2574,7 +2669,7 @@ public class GuardService extends Service {
         boolean canBorrow = borrowed + BORROW_MINUTES <= maxDebt;
         final Button borrowButton = outlineButton(
                 canBorrow ? "⏳ " + BORROW_MINUTES + " Min borgen" : "Schuldenlimit erreicht",
-                canBorrow ? Color.parseColor("#F2F2F5") : Color.parseColor("#6E6E78"));
+                canBorrow ? c(C_INFO) : c(C_DISABLED));
         borrowButton.setTextSize(15);
         borrowButton.setEnabled(canBorrow);
         borrowButton.setAlpha(canBorrow ? 1f : 0.5f);
@@ -2587,17 +2682,17 @@ public class GuardService extends Service {
         TextView debt = text(canBorrow
                         ? "Heute schon " + borrowed + " von " + maxDebt + " Min geborgt."
                         : "Du hast heute schon " + borrowed + " Minuten geborgt.",
-                12, Color.parseColor("#9A9AA4"), false);
+                12, c(C_MUTED), false);
         debt.setPadding(0, dp(6), 0, 0);
         content.addView(debt);
 
-        TextView air = text("💧 Atmen", 13, Color.parseColor("#B9B9C2"), false);
+        TextView air = text("💧 Atmen", 13, c(C_INK_2), false);
         air.setPadding(0, dp(14), 0, dp(2));
         air.setOnClickListener(v -> awardAlternative(0, "breath", group));
         content.addView(air, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        TextView back = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
+        TextView back = text("Doch nicht", 14, c(C_INK_2), false);
         back.setPadding(0, dp(20), 0, dp(6));
         back.setOnClickListener(v -> {
             removeOverlay();
@@ -2631,7 +2726,7 @@ public class GuardService extends Service {
         removeOverlay();
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -2640,19 +2735,19 @@ public class GuardService extends Service {
         content.addView(text("5 Vokabeln", 28, Color.WHITE, true));
 
         for (String word : vocabWords()) {
-            TextView line = text(word, 24, Color.parseColor("#F6F6F1"), true);
+            TextView line = text(word, 24, c(C_INK), true);
             line.setPadding(0, dp(6), 0, dp(6));
             content.addView(line);
         }
 
         TextView hint = text("Sag jedes Wort einmal laut. Dann bist du fertig.", 13,
-                Color.parseColor("#9A9AA4"), false);
+                c(C_MUTED), false);
         hint.setPadding(0, dp(12), 0, dp(4));
         content.addView(hint);
 
         int bonus = Math.max(0, prefs.getInt("altBonus", 2));
         Button done = button(bonus > 0 ? "Gelernt · +" + bonus + " Min" : "Gelernt",
-                Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+                c(C_ACCENT), c(C_ON_ACCENT));
         done.setTextSize(18);
         done.setOnClickListener(v -> awardAlternative(bonus, "vocab", group));
         LinearLayout.LayoutParams doneParams = new LinearLayout.LayoutParams(
@@ -2660,7 +2755,7 @@ public class GuardService extends Service {
         doneParams.topMargin = dp(24);
         content.addView(done, doneParams);
 
-        TextView back = text("Zurück zum Sperrbild", 14, Color.parseColor("#B9B9C2"), false);
+        TextView back = text("Zurück zum Sperrbild", 14, c(C_INK_2), false);
         back.setPadding(0, dp(16), 0, dp(6));
         back.setOnClickListener(v -> returnToBlock(group));
         content.addView(back, new LinearLayout.LayoutParams(
@@ -2705,22 +2800,22 @@ public class GuardService extends Service {
         final String meaning = item[2];
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Vietnamesisch · " + (spot + 1) + "/" + items.size(), 13,
-                Color.parseColor("#9A9AA4"), false));
+                c(C_MUTED), false));
         content.addView(text("Was heißt das?", 26, Color.WHITE, true));
-        TextView word = text(viText, 32, Color.parseColor("#C8FA4B"), true);
+        TextView word = text(viText, 32, c(C_INK), true);
         word.setPadding(0, dp(14), 0, dp(10));
         content.addView(word);
 
         // The overlay cannot open the microphone. Speaking is checked in the
         // Learn tab, so this is the one path that hands the task over.
-        TextView speakLink = text("🎙 Nachsprechen in der App", 13, Color.parseColor("#B9B9C2"), false);
+        TextView speakLink = text("🎙 Nachsprechen in der App", 13, c(C_INK_2), false);
         speakLink.setPadding(0, 0, 0, dp(4));
         speakLink.setOnClickListener(v -> {
             requestTab(this, "learn");
@@ -2743,7 +2838,7 @@ public class GuardService extends Service {
         Collections.shuffle(options);
 
         for (String option : options) {
-            Button choice = outlineButton(option, Color.parseColor("#F2F2F5"));
+            Button choice = outlineButton(option, c(C_INFO));
             choice.setTextSize(16);
             final boolean right = option.equals(meaning);
             final int nextCorrect = correct + (right ? 1 : 0);
@@ -2773,7 +2868,7 @@ public class GuardService extends Service {
             content.addView(choice, params);
         }
 
-        TextView back = text("Zurück zum Sperrbild", 14, Color.parseColor("#B9B9C2"), false);
+        TextView back = text("Zurück zum Sperrbild", 14, c(C_INK_2), false);
         back.setPadding(0, dp(16), 0, dp(6));
         back.setOnClickListener(v -> returnToBlock(group));
         content.addView(back, new LinearLayout.LayoutParams(
@@ -2789,16 +2884,16 @@ public class GuardService extends Service {
     private void showLearnVocabDone(Group group, int bonus) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Fast", 28, Color.WHITE, true));
         content.addView(text("Die Wörter kommen morgen wieder. Gutschrift gibt es nur, wenn alle drei sitzen.",
-                14, Color.parseColor("#9A9AA4"), false));
+                14, c(C_MUTED), false));
 
-        Button done = button("Weiter ohne Gutschrift", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        Button done = button("Weiter ohne Gutschrift", c(C_ACCENT), c(C_ON_ACCENT));
         done.setTextSize(17);
         done.setOnClickListener(v -> awardAlternative(0, "vocab", group));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -2806,7 +2901,7 @@ public class GuardService extends Service {
         params.topMargin = dp(22);
         content.addView(done, params);
 
-        TextView retry = text("Noch einmal", 14, Color.parseColor("#B9B9C2"), false);
+        TextView retry = text("Noch einmal", 14, c(C_INK_2), false);
         retry.setPadding(0, dp(16), 0, dp(6));
         retry.setOnClickListener(v -> showLearnVocabStep(group, 0, 0));
         content.addView(retry);
@@ -2823,18 +2918,18 @@ public class GuardService extends Service {
     private void showVocabEmpty(Group group) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Gerade keine Vokabeln fällig", 24, Color.WHITE, true));
         TextView note = text("Morgen sind wieder drei Wörter dran. Bis dahin: atmen oder zurück.",
-                14, Color.parseColor("#9A9AA4"), false);
+                14, c(C_MUTED), false);
         note.setPadding(0, dp(10), 0, dp(20));
         content.addView(note);
         addFullAltButton(content, "💧 Atmen", () -> awardAlternative(0, "breath", group));
-        TextView back = text("Zurück zum Sperrbild", 14, Color.parseColor("#B9B9C2"), false);
+        TextView back = text("Zurück zum Sperrbild", 14, c(C_INK_2), false);
         back.setPadding(0, dp(20), 0, dp(6));
         back.setOnClickListener(v -> returnToBlock(group));
         content.addView(back, new LinearLayout.LayoutParams(
@@ -3075,7 +3170,7 @@ public class GuardService extends Service {
         boolean online = isOnline();
         boolean hasToken = !prefs.getString("notionToken", "").trim().isEmpty();
         final boolean ready = online && hasToken && !open.isEmpty();
-        Button plan = outlineButton("🗒️ Aufgabe aus Notion erledigen", Color.parseColor("#F2F2F5"));
+        Button plan = outlineButton("🗒️ Aufgabe aus Notion erledigen", c(C_INFO));
         plan.setTextSize(15);
         plan.setEnabled(ready);
         plan.setAlpha(ready ? 1f : 0.5f);
@@ -3088,7 +3183,7 @@ public class GuardService extends Service {
             String why = !online
                     ? "Offline – Notion-Aufgaben brauchen Internet."
                     : (!hasToken ? "Kein Notion-Token eingetragen." : "Keine offenen Notion-Aufgaben.");
-            TextView reason = text(why, 12, Color.parseColor("#9A9AA4"), false);
+            TextView reason = text(why, 12, c(C_MUTED), false);
             reason.setPadding(0, dp(6), 0, 0);
             content.addView(reason, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -3099,14 +3194,14 @@ public class GuardService extends Service {
     private void showPlanTasksOverlay(final Group group) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Aufgabe aus Notion", 24, Color.WHITE, true));
         TextView sub = text("Tippe eine Aufgabe an. Minuten gibt es erst, wenn Notion sie bestätigt.", 13,
-                Color.parseColor("#9A9AA4"), false);
+                c(C_MUTED), false);
         sub.setPadding(0, dp(8), 0, dp(8));
         content.addView(sub);
 
@@ -3116,7 +3211,7 @@ public class GuardService extends Service {
             if (shown >= 8) break;
             String name = task.text.length() > 44 ? task.text.substring(0, 43) + "…" : task.text;
             String label = name + " · " + planTaskBonus(task) + " Min";
-            Button item = outlineButton(label, Color.parseColor("#F2F2F5"));
+            Button item = outlineButton(label, c(C_INFO));
             item.setTextSize(14);
             item.setAllCaps(false);
             item.setOnClickListener(v -> confirmPlanTask(group, task));
@@ -3127,7 +3222,7 @@ public class GuardService extends Service {
             shown += 1;
         }
 
-        TextView back = text("Zurück", 14, Color.parseColor("#B9B9C2"), false);
+        TextView back = text("Zurück", 14, c(C_INK_2), false);
         back.setPadding(0, dp(16), 0, dp(6));
         back.setOnClickListener(v -> showAlternativeOverlay(group));
         content.addView(back, new LinearLayout.LayoutParams(
@@ -3218,18 +3313,18 @@ public class GuardService extends Service {
     private void showPlanMessage(String title, String line, String buttonLabel, final Runnable action) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
-        content.addView(text("Aufgabe aus Notion", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Aufgabe aus Notion", 13, c(C_MUTED), false));
         content.addView(text(title, 34, Color.WHITE, true));
-        TextView detail = text(line, 15, Color.parseColor("#DCDCE4"), false);
+        TextView detail = text(line, 15, c(C_INK_2), false);
         detail.setPadding(0, dp(10), 0, dp(10));
         content.addView(detail);
         if (buttonLabel != null && !buttonLabel.isEmpty() && action != null) {
-            Button next = button(buttonLabel, Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+            Button next = button(buttonLabel, c(C_ACCENT), c(C_ON_ACCENT));
             next.setTextSize(17);
             next.setOnClickListener(v -> action.run());
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -3265,14 +3360,18 @@ public class GuardService extends Service {
     }
 
     private void recordAlternative(String kind, int minutes) {
+        recordAlternative(prefs, kind, minutes);
+    }
+
+    private static void recordAlternative(SharedPreferences store, String kind, int minutes) {
         try {
-            JSONObject all = statsAll(prefs);
+            JSONObject all = statsAll(store);
             JSONObject day = statsDay(all, dayKey());
             day.put("alt", Math.max(0, day.optInt("alt", 0)) + 1);
             if (minutes > 0) {
                 day.put("altMinutes", Math.max(0, day.optInt("altMinutes", 0)) + minutes);
             }
-            prefs.edit().putString("stats", all.toString()).apply();
+            store.edit().putString("stats", all.toString()).apply();
         } catch (Exception ignored) {
             // an alternative without a statistic still helped
         }
@@ -3301,7 +3400,7 @@ public class GuardService extends Service {
         final int hold = plan[1];
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -3309,7 +3408,7 @@ public class GuardService extends Service {
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
 
         content.addView(text("Pause " + (stage + 1) + ": " + hold + " s", 12,
-                Color.parseColor("#9A9AA4"), false));
+                c(C_MUTED), false));
 
         final BreathParts parts = addBreath(content, hold);
 
@@ -3317,7 +3416,7 @@ public class GuardService extends Service {
         actions.setOrientation(LinearLayout.VERTICAL);
         actions.setVisibility(View.INVISIBLE);
 
-        Button stop = button("Ich hör auf", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        Button stop = button("Ich hör auf", c(C_ACCENT), c(C_ON_ACCENT));
         stop.setTextSize(18);
         stop.setOnClickListener(v -> {
             rememberBreath(stage);
@@ -3329,7 +3428,7 @@ public class GuardService extends Service {
         stopParams.topMargin = dp(30);
         actions.addView(stop, stopParams);
 
-        TextView keep = text("Weiterschauen", 14, Color.parseColor("#B9B9C2"), false);
+        TextView keep = text("Weiterschauen", 14, c(C_INK_2), false);
         keep.setPadding(0, dp(20), 0, dp(6));
         keep.setOnClickListener(v -> {
             raiseBreathStage(stage);
@@ -3386,14 +3485,14 @@ public class GuardService extends Service {
         View circle = new View(this);
         GradientDrawable ring = new GradientDrawable();
         ring.setShape(GradientDrawable.OVAL);
-        ring.setColor(Color.parseColor("#14C8FA4B"));
-        ring.setStroke(dp(2), Color.parseColor("#C8FA4B"));
+        ring.setColor(c(C_INFO_SOFT));
+        ring.setStroke(dp(2), c(C_INFO));
         circle.setBackground(ring);
         circle.setScaleX(0.8f);
         circle.setScaleY(0.8f);
         wrap.addView(circle, new FrameLayout.LayoutParams(dp(150), dp(150), Gravity.CENTER));
 
-        TextView count = text(String.valueOf(seconds), 40, Color.parseColor("#C8FA4B"), true);
+        TextView count = text(String.valueOf(seconds), 40, c(C_INFO), true);
         wrap.addView(count, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -3406,7 +3505,7 @@ public class GuardService extends Service {
         content.addView(title);
 
         TextView sub = text("Vier Sekunden ein, sechs Sekunden aus.", 15,
-                Color.parseColor("#9A9AA4"), false);
+                c(C_MUTED), false);
         content.addView(sub);
 
         parts.circle = circle;
@@ -3585,26 +3684,26 @@ public class GuardService extends Service {
         setGateStep("gate");
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
 
-        content.addView(text("Bevor du", 14, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Bevor du", 14, c(C_MUTED), false));
         TextView name = text(group.name, 34, Color.WHITE, true);
         name.setPadding(0, dp(4), 0, dp(6));
         content.addView(name);
-        content.addView(text("öffnest", 14, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("öffnest", 14, c(C_MUTED), false));
 
-        TextView rest = text(accountLine(left), 17, Color.parseColor("#DCDCE4"), false);
+        TextView rest = text(accountLine(left), 17, c(C_INK_2), false);
         rest.setPadding(0, dp(18), 0, dp(4));
         content.addView(rest);
 
         String why = prefs.getString("reason", "");
         if (!why.isEmpty()) {
-            TextView quote = text("„" + why + "“", 15, Color.parseColor("#C8FA4B"), false);
+            TextView quote = text("„" + why + "“", 15, c(C_INK_2), false);
             quote.setPadding(0, dp(10), 0, 0);
             content.addView(quote);
         }
@@ -3624,29 +3723,29 @@ public class GuardService extends Service {
         if (wayBreath) {
             int[] plan = breathPlan(prefs, "open");
             final Button breathe = button("Tief atmen · " + plan[1] + " s",
-                    Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+                    c(C_ACCENT), c(C_ON_ACCENT));
             breathe.setTextSize(18);
             breathe.setOnClickListener(v -> {
                 noteWayUsed("breath");
                 startGateBreath(group, foreground);
             });
-            addWayButton(content, breathe, "breath".equals(suggested), 62, 26, Color.parseColor("#0A0A0B"));
+            addWayButton(content, breathe, "breath".equals(suggested), 62, 26, c(C_ON_ACCENT));
         }
 
         if (wayMath) {
-            final Button maths = outlineButton("5 Rechenaufgaben", Color.parseColor("#F2F2F5"));
+            final Button maths = outlineButton("5 Rechenaufgaben", c(C_INFO));
             maths.setTextSize(16);
             maths.setOnClickListener(v -> {
                 noteWayUsed("math");
                 showGateMath(group, foreground);
             });
-            addWayButton(content, maths, "math".equals(suggested), 54, 10, Color.parseColor("#C8FA4B"));
+            addWayButton(content, maths, "math".equals(suggested), 54, 10, c(C_INFO));
         }
 
         if (wayVocab) {
             boolean vocabReady = !learnVocabItems().isEmpty();
             final Button vocab = outlineButton(vocabReady ? "Vietnamesisch (3 Wörter)" : "Vietnamesisch · Heute erledigt",
-                    Color.parseColor("#F2F2F5"));
+                    c(C_INFO));
             vocab.setTextSize(16);
             vocab.setEnabled(vocabReady);
             vocab.setAlpha(vocabReady ? 1f : 0.4f);
@@ -3657,21 +3756,21 @@ public class GuardService extends Service {
                 });
             }
             addWayButton(content, vocab, vocabReady && "vocab".equals(suggested), 54, 10,
-                    Color.parseColor("#C8FA4B"));
+                    c(C_INFO));
         }
 
         // The mail way exists only with a client ID and a connected account.
         if (wayMail && mailReady()) {
-            final Button mail = outlineButton(mailCountLabel(), Color.parseColor("#F2F2F5"));
+            final Button mail = outlineButton(mailCountLabel(), c(C_INFO));
             mail.setTextSize(16);
             mail.setOnClickListener(v -> {
                 noteWayUsed("mail");
                 showMailFlow(group, foreground, false);
             });
-            addWayButton(content, mail, "mail".equals(suggested), 54, 10, Color.parseColor("#C8FA4B"));
+            addWayButton(content, mail, "mail".equals(suggested), 54, 10, c(C_INFO));
         }
 
-        TextView leave = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
+        TextView leave = text("Doch nicht", 14, c(C_INK_2), false);
         leave.setPadding(0, dp(20), 0, dp(6));
         leave.setOnClickListener(v -> {
             lastPauseAt = System.currentTimeMillis();
@@ -3757,18 +3856,18 @@ public class GuardService extends Service {
         final int hold = plan[1];
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Tief atmen · " + hold + " s", 13,
-                Color.parseColor("#9A9AA4"), false));
+                c(C_MUTED), false));
 
         final BreathParts parts = addBreath(content, hold);
 
-        final Button go = button("Weiter", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        final Button go = button("Weiter", c(C_ACCENT), c(C_ON_ACCENT));
         go.setTextSize(18);
         go.setEnabled(false);
         go.setAlpha(0.35f);
@@ -3781,7 +3880,7 @@ public class GuardService extends Service {
         goParams.topMargin = dp(26);
         content.addView(go, goParams);
 
-        TextView quit = text("Doch nicht", 14, Color.parseColor("#B9B9C2"), false);
+        TextView quit = text("Doch nicht", 14, c(C_INK_2), false);
         quit.setPadding(0, dp(16), 0, dp(6));
         quit.setOnClickListener(v -> {
             rememberBreath(stage);
@@ -3836,15 +3935,15 @@ public class GuardService extends Service {
         final String meaning = item[2];
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Vietnamesisch · " + (spot + 1) + "/" + items.size(), 13,
-                Color.parseColor("#9A9AA4"), false));
+                c(C_MUTED), false));
         content.addView(text("Was heißt das?", 26, Color.WHITE, true));
-        TextView word = text(viText, 32, Color.parseColor("#C8FA4B"), true);
+        TextView word = text(viText, 32, c(C_INK), true);
         word.setPadding(0, dp(14), 0, dp(10));
         content.addView(word);
 
@@ -3862,7 +3961,7 @@ public class GuardService extends Service {
         Collections.shuffle(options);
 
         for (final String option : options) {
-            Button choice = outlineButton(option, Color.parseColor("#F2F2F5"));
+            Button choice = outlineButton(option, c(C_INFO));
             choice.setTextSize(16);
             choice.setOnClickListener(v -> {
                 // The app owns the Leitner boxes; the guard only queues answers.
@@ -3887,7 +3986,7 @@ public class GuardService extends Service {
             content.addView(choice, params);
         }
 
-        TextView back = text("Zurück zum Tor", 14, Color.parseColor("#B9B9C2"), false);
+        TextView back = text("Zurück zum Tor", 14, c(C_INK_2), false);
         back.setPadding(0, dp(16), 0, dp(6));
         back.setOnClickListener(v -> showGateOverlay(group, accountLeft(), foreground));
         content.addView(back, new LinearLayout.LayoutParams(
@@ -3987,12 +4086,12 @@ public class GuardService extends Service {
     /** Loading is a card too, so the gate never looks frozen. */
     private void showMailLoading() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
-        content.addView(text("E-Mails aufräumen", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("E-Mails aufräumen", 13, c(C_MUTED), false));
         content.addView(text("Einen Moment …", 24, Color.WHITE, true));
         root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -4011,7 +4110,7 @@ public class GuardService extends Service {
         final GmailClient.Mail mail = run.mails.get(run.index);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
@@ -4019,11 +4118,11 @@ public class GuardService extends Service {
 
         content.addView(text((credit ? "Zeit zurückholen · " : "E-Mails aufräumen · ")
                 + (run.index + 1) + " / " + run.mails.size(), 12,
-                Color.parseColor("#9A9AA4"), false));
+                c(C_MUTED), false));
 
         String from = mail.from.isEmpty() ? "Unbekannter Absender" : mail.from;
         if (from.length() > 48) from = from.substring(0, 47) + "…";
-        TextView sender = mailLine(from, 17, Color.parseColor("#C8FA4B"), true);
+        TextView sender = mailLine(from, 17, c(C_INK), true);
         sender.setPadding(0, dp(14), 0, dp(4));
         content.addView(sender);
 
@@ -4035,15 +4134,15 @@ public class GuardService extends Service {
 
         String snippet = mail.snippet.length() > 130
                 ? mail.snippet.substring(0, 129) + "…" : mail.snippet;
-        TextView preview = mailLine(snippet, 14, Color.parseColor("#C9C9D2"), false);
+        TextView preview = mailLine(snippet, 14, c(C_INK_2), false);
         preview.setPadding(0, 0, 0, dp(10));
         content.addView(preview);
 
         String date = mail.date.length() > 24 ? mail.date.substring(0, 24) : mail.date;
-        content.addView(mailLine(date, 11, Color.parseColor("#8A8A94"), false));
+        content.addView(mailLine(date, 11, c(C_MUTED), false));
 
-        final Button trash = button("Löschen (Papierkorb)", Color.parseColor("#FF5A5A"),
-                Color.parseColor("#0A0A0B"));
+        final Button trash = button("Löschen (Papierkorb)", c(C_DANGER),
+                c(C_ON_ACCENT));
         trash.setTextSize(16);
         trash.setOnClickListener(v -> runMailAction(group, foreground, credit, run, "trash", 1));
         LinearLayout.LayoutParams trashParams = new LinearLayout.LayoutParams(
@@ -4051,7 +4150,7 @@ public class GuardService extends Service {
         trashParams.topMargin = dp(20);
         content.addView(trash, trashParams);
 
-        final Button archive = outlineButton("Archivieren", Color.parseColor("#F2F2F5"));
+        final Button archive = outlineButton("Archivieren", c(C_INFO));
         archive.setTextSize(16);
         archive.setOnClickListener(v -> runMailAction(group, foreground, credit, run, "archive", 1));
         LinearLayout.LayoutParams archiveParams = new LinearLayout.LayoutParams(
@@ -4059,7 +4158,7 @@ public class GuardService extends Service {
         archiveParams.topMargin = dp(8);
         content.addView(archive, archiveParams);
 
-        final Button keep = outlineButton("Behalten", Color.parseColor("#B9B9C2"));
+        final Button keep = outlineButton("Behalten", c(C_INK_2));
         keep.setTextSize(15);
         keep.setOnClickListener(v -> runMailAction(group, foreground, credit, run, "keep", 1));
         LinearLayout.LayoutParams keepParams = new LinearLayout.LayoutParams(
@@ -4069,10 +4168,10 @@ public class GuardService extends Service {
 
         content.addView(mailLine(run.done + " von " + run.mails.size()
                         + " gelöscht oder archiviert", 12,
-                Color.parseColor("#8A8A94"), false));
+                c(C_MUTED), false));
 
         if (!run.lastId.isEmpty()) {
-            final TextView undo = text("Rückgängig", 13, Color.parseColor("#C8FA4B"), false);
+            final TextView undo = text("Rückgängig", 13, c(C_INFO), false);
             undo.setPadding(0, dp(12), 0, dp(2));
             undo.setOnClickListener(v -> undoMailAction(group, foreground, credit, run));
             content.addView(undo, new LinearLayout.LayoutParams(
@@ -4082,7 +4181,7 @@ public class GuardService extends Service {
         }
 
         final TextView stop = text(credit ? "Fertig für jetzt" : "Zurück zum Tor", 13,
-                Color.parseColor("#B9B9C2"), false);
+                c(C_INK_2), false);
         stop.setPadding(0, dp(14), 0, dp(2));
         stop.setOnClickListener(v -> {
             if (credit) finishMailCredit(group, run.handled);
@@ -4223,21 +4322,21 @@ public class GuardService extends Service {
         }
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
-        content.addView(text("Mails aufgeräumt", 13, Color.parseColor("#9A9AA4"), false));
+        content.addView(text("Mails aufgeräumt", 13, c(C_MUTED), false));
         content.addView(text(processed + (processed == 1 ? " Mail" : " Mails"), 38, Color.WHITE, true));
         String line;
         if (give <= 0) line = "Keine Minuten diesmal.";
         else if (paid > 0) line = give + " Min gutgeschrieben, davon " + paid + " für Schulden.";
         else line = give + " Min gutgeschrieben, nichts für Schulden.";
-        content.addView(text(line, 17, Color.parseColor("#C8FA4B"), true));
+        content.addView(text(line, 17, c(C_ACCENT), true));
 
         addFullAltButton(content, "Noch einmal", () -> showMailFlow(group, null, true));
-        TextView done = text("Weiter", 14, Color.parseColor("#B9B9C2"), false);
+        TextView done = text("Weiter", 14, c(C_INK_2), false);
         done.setPadding(0, dp(18), 0, dp(4));
         done.setOnClickListener(v -> {
             removeOverlay();
@@ -4257,14 +4356,14 @@ public class GuardService extends Service {
                                final boolean credit, String message) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Mails gerade nicht", 24, Color.WHITE, true));
         content.addView(text(message == null ? "Keine Verbindung zu Google." : message, 15,
-                Color.parseColor("#C9C9D2"), false));
+                c(C_INK_2), false));
 
         addFullAltButton(content, "Noch einmal", () -> showMailFlow(group, foreground, credit));
         addFullAltButton(content, "Andere Wege", () -> {
@@ -4273,7 +4372,7 @@ public class GuardService extends Service {
             else removeOverlay();
         });
         TextView done = text(credit ? "Fertig" : "Doch nicht", 13,
-                Color.parseColor("#B9B9C2"), false);
+                c(C_INK_2), false);
         done.setPadding(0, dp(14), 0, dp(2));
         done.setOnClickListener(v -> {
             removeOverlay();
@@ -4293,14 +4392,14 @@ public class GuardService extends Service {
     private void showMailEmpty(final Group group, final String foreground, final boolean credit) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(26), dp(26), dp(26), dp(26));
         content.addView(text("Nichts zu tun", 26, Color.WHITE, true));
         content.addView(text("In diesem Filter liegt keine Mail mehr. Nimm einen anderen Weg.", 15,
-                Color.parseColor("#C9C9D2"), false));
+                c(C_INK_2), false));
 
         addFullAltButton(content, "Andere Wege", () -> {
             if (credit && group != null) showAlternativeOverlay(group);
@@ -4308,7 +4407,7 @@ public class GuardService extends Service {
             else removeOverlay();
         });
         TextView done = text(credit ? "Fertig" : "Doch nicht", 13,
-                Color.parseColor("#B9B9C2"), false);
+                c(C_INK_2), false);
         done.setPadding(0, dp(14), 0, dp(2));
         done.setOnClickListener(v -> {
             removeOverlay();
@@ -4328,7 +4427,7 @@ public class GuardService extends Service {
     private void showMailNotEnough(final Group group, final String foreground) {
         removeOverlay();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
@@ -4336,11 +4435,11 @@ public class GuardService extends Service {
         content.addView(text("Noch nichts erledigt", 26, Color.WHITE, true));
         content.addView(text("\"Behalten\" zählt nicht. Lösche oder archiviere "
                 + mailCount() + " Mails, damit der Weg gilt.", 15,
-                Color.parseColor("#C9C9D2"), false));
+                c(C_INK_2), false));
 
         addFullAltButton(content, "Weiter aufräumen", () -> showMailFlow(group, foreground, false));
         addFullAltButton(content, "Andere Wege", () -> showGateOverlay(group, accountLeft(), foreground));
-        TextView done = text("Doch nicht", 13, Color.parseColor("#B9B9C2"), false);
+        TextView done = text("Doch nicht", 13, c(C_INK_2), false);
         done.setPadding(0, dp(14), 0, dp(2));
         done.setOnClickListener(v -> {
             removeOverlay();
@@ -4410,7 +4509,7 @@ public class GuardService extends Service {
         setGateStep("why");
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FA0A0A0B"));
+        root.setBackgroundColor(c(C_SCRIM));
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -4427,10 +4526,10 @@ public class GuardService extends Service {
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setGravity(Gravity.CENTER);
         for (String[] chip : chips) {
-            TextView item = text(chip[0], 10, Color.parseColor("#0A0A0B"), true);
+            TextView item = text(chip[0], 10, c(C_ON_ACCENT), true);
             GradientDrawable pill = new GradientDrawable();
             pill.setCornerRadius(dp(20));
-            pill.setColor(Color.parseColor("#EDEDF2"));
+            pill.setColor(c(C_INK_2));
             item.setBackground(pill);
             item.setPadding(dp(8), dp(10), dp(8), dp(10));
             LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(0,
@@ -4457,7 +4556,7 @@ public class GuardService extends Service {
 
         final EditText own = new EditText(this);
         own.setHint("Eigener Grund");
-        own.setHintTextColor(Color.parseColor("#6E6E78"));
+        own.setHintTextColor(c(C_DISABLED));
         own.setTextColor(Color.WHITE);
         own.setTextSize(16);
         own.setSingleLine(true);
@@ -4467,12 +4566,12 @@ public class GuardService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         ownParams.topMargin = dp(14);
         content.addView(own, ownParams);
-        final TextView whyImeHint = text("Tippe auf das Feld", 13, Color.parseColor("#B9B9C2"), false);
+        final TextView whyImeHint = text("Tippe auf das Feld", 13, c(C_INK_2), false);
         whyImeHint.setPadding(0, dp(8), 0, 0);
         whyImeHint.setVisibility(View.GONE);
         content.addView(whyImeHint);
 
-        final Button go = button("Weiter zur App", Color.parseColor("#C8FA4B"), Color.parseColor("#0A0A0B"));
+        final Button go = button("Weiter zur App", c(C_ACCENT), c(C_ON_ACCENT));
         go.setTextSize(18);
         go.setOnClickListener(v -> {
             recordReason("", own.getText().toString(), group.name);
@@ -4483,7 +4582,7 @@ public class GuardService extends Service {
         goParams.topMargin = dp(16);
         content.addView(go, goParams);
 
-        TextView skip = text("Ohne Antwort weiter", 13, Color.parseColor("#9A9AA4"), false);
+        TextView skip = text("Ohne Antwort weiter", 13, c(C_MUTED), false);
         skip.setPadding(0, dp(16), 0, dp(6));
         skip.setOnClickListener(v -> finishGate(group));
         content.addView(skip, new LinearLayout.LayoutParams(
@@ -4579,10 +4678,10 @@ public class GuardService extends Service {
         key.setTextSize("OK".equals(label) ? 20 : 24);
         key.setAllCaps(false);
         key.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        key.setTextColor(Color.parseColor("OK".equals(label) ? "#0A0A0B" : "#F2F2F5"));
+        key.setTextColor(c("OK".equals(label) ? C_ON_ACCENT : C_INK));
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(14));
-        shape.setColor(Color.parseColor("OK".equals(label) ? "#C8FA4B" : "#1B1B20"));
+        shape.setColor(c("OK".equals(label) ? C_ACCENT : C_SURFACE_2));
         key.setBackground(shape);
         key.setPadding(0, 0, 0, 0);
         key.setMinimumHeight(dp(64));
@@ -4655,14 +4754,14 @@ public class GuardService extends Service {
         root.postDelayed(attach, 150L);
     }
 
-    /** The small lime pill near the bottom: five and one minute left. */
+    /** The small amber pill near the bottom: five and one minute left. */
     private void showHint(String message) {
         if (overlay != null) return;
         FrameLayout root = new FrameLayout(this);
-        TextView pill = text(message, 14, Color.parseColor("#0A0A0B"), true);
+        TextView pill = text(message, 14, c(C_ON_ACCENT), true);
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(18));
-        shape.setColor(Color.parseColor("#C8FA4B"));
+        shape.setColor(c(C_WARN));
         pill.setBackground(shape);
         pill.setPadding(dp(16), dp(8), dp(16), dp(8));
         FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
