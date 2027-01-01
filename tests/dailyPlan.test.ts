@@ -211,6 +211,76 @@ describe("Daily Plan database mode", () => {
   });
 });
 
+describe("Daily Plan habit tracker", () => {
+  const habitProps = {
+    Summary: { type: "formula" },
+    Date: { type: "date" },
+    Record: { type: "relation", relation: { database_id: "rec-db-id" } },
+    "Show Completion": { type: "checkbox" },
+    "Done?": { type: "formula" },
+    "Do Now": { type: "button" },
+    Habit: { type: "title" },
+  };
+
+  test("a formula Done? plus a relation is a habit tracker; no date filter", () => {
+    const found = databaseSchema(habitProps);
+    expect(found.habit).toEqual({ formula: "Done?", relationProp: "Record", recordDb: "rec-db-id" });
+    expect(found.titleProp).toBe("Habit");
+    expect(taskQueryBody(found, "2027-01-01").filter).toBeUndefined();
+  });
+
+  test("done comes from the Done? formula", () => {
+    const rows = [
+      {
+        id: "h1",
+        properties: { Habit: { title: [{ plain_text: "Yoga" }] }, "Done?": { formula: { type: "boolean", boolean: true } } },
+      },
+      {
+        id: "h2",
+        properties: { Habit: { title: [{ plain_text: "Room" }] }, "Done?": { formula: { type: "boolean", boolean: false } } },
+      },
+    ];
+    const tasks = parseTaskPages(rows, databaseSchema(habitProps), "2027-01-01");
+    // open first, then done
+    expect(tasks.map((task) => `${task.text}:${task.checked}`)).toEqual(["Room:false", "Yoga:true"]);
+  });
+
+  test("ticking a habit adds a record page with today's date", async () => {
+    const calls: { method: string; path: string; body?: unknown }[] = [];
+    const request: NotionRequest = async (method, path, body) => {
+      calls.push({ method, path, body });
+      if (path === "/databases/rec-db-id") {
+        return {
+          status: 200,
+          data: {
+            properties: {
+              Name: { type: "title" },
+              Habit: { type: "relation", relation: { database_id: "tracker-db" } },
+              Datum: { type: "date" },
+            },
+          },
+        };
+      }
+      return { status: 200, data: { id: "new-page" } };
+    };
+    const item: PlanItem = {
+      id: "h2",
+      kind: "task",
+      text: "Room",
+      checked: false,
+      habit: { formula: "Done?", recordDb: "rec-db-id", trackerDb: "tracker-db" },
+    };
+    expect((await tickPlanItem("ntn_test", item, request)).ok).toBe(true);
+    expect(calls[0]).toEqual({ method: "GET", path: "/databases/rec-db-id", body: undefined });
+    expect(calls[1]?.method).toBe("POST");
+    expect(calls[1]?.path).toBe("/pages");
+    const body = calls[1]?.body as { parent: unknown; properties: Record<string, { relation?: { id: string }[]; date?: { start: string } }> };
+    expect(body.parent).toEqual({ database_id: "rec-db-id" });
+    expect(body.properties.Habit.relation).toEqual([{ id: "h2" }]);
+    expect(body.properties.Datum.date?.start).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
 describe("Daily Plan tick (only Notion's confirmation counts)", () => {
   test("a page to-do is ticked with PATCH /blocks/{id}", async () => {
     const calls: { method: string; path: string; body?: unknown }[] = [];

@@ -35,6 +35,11 @@ export interface PlanItem {
   doneType?: "checkbox" | "status";
   /** Database mode only: YYYY-MM-DD of the row's date, empty when none. */
   date?: string;
+  /**
+   * Habit tracker rows: the done state is a formula and ticking adds a record
+   * page in the linked records database (like Notion's "Do Now" button).
+   */
+  habit?: { formula: string; recordDb: string; trackerDb: string };
 }
 
 export interface PlanCache {
@@ -257,12 +262,37 @@ export interface DatabaseSchema {
   doneProp: string;
   doneType: "checkbox" | "status";
   dateProp: string;
+  /** Set when the database is a habit tracker: done is a formula, ticking adds a record. */
+  habit?: { formula: string; relationProp: string; recordDb: string };
+}
+
+const plainName = (name: string): string => name.trim().replace(/[?!.:]+$/, "").trim();
+const normId = (id: unknown): string => `${id ?? ""}`.replace(/-/g, "").toLowerCase();
+
+/** Finds a habit tracker shape: a formula like "Done?" plus a relation to records. */
+function habitShape(
+  properties: Record<string, PropertyDef>,
+  names: string[],
+): { formula: string; relationProp: string; recordDb: string } | undefined {
+  const formula = names.find(
+    (name) =>
+      properties[name]?.type === "formula" && /^(erledigt|done|fertig|completed?)$/i.test(plainName(name)),
+  );
+  if (!formula) return undefined;
+  const relationProp = names.find((name) => {
+    const relation = properties[name]?.relation as { database_id?: string } | undefined;
+    return properties[name]?.type === "relation" && typeof relation?.database_id === "string" && relation.database_id.length > 0;
+  });
+  if (!relationProp) return undefined;
+  const relation = properties[relationProp]?.relation as { database_id?: string };
+  return { formula, relationProp, recordDb: `${relation.database_id}` };
 }
 
 /** Finds the title, the done (checkbox/status) and the date property. */
 export function databaseSchema(properties: Record<string, PropertyDef>, wanted: PlanDbProps = {}): DatabaseSchema {
   const names = Object.keys(properties ?? {});
   const titleProp = names.find((name) => properties[name]?.type === "title") ?? "Name";
+  const habit = habitShape(properties, names);
   const wantedDone = `${wanted.doneProp ?? ""}`.trim();
   let doneProp = "";
   let doneType: "checkbox" | "status" = "checkbox";
@@ -271,6 +301,9 @@ export function databaseSchema(properties: Record<string, PropertyDef>, wanted: 
     if (properties[wantedDone] && (type === "checkbox" || type === "status")) {
       doneProp = wantedDone;
       doneType = type;
+    } else if (habit) {
+      // Habit tracker: the done state comes from the formula, not the set column.
+      doneProp = habit.formula;
     } else {
       throw new PlanFailure(`Die Spalte „${wantedDone}“ gibt es nicht als Checkbox oder Status.`);
     }
@@ -279,9 +312,11 @@ export function databaseSchema(properties: Record<string, PropertyDef>, wanted: 
       const type = properties[name]?.type;
       return type === "checkbox" || type === "status";
     });
-    const plain = (name: string) => name.trim().replace(/[?!.:]+$/, "").trim();
-    doneProp = candidates.find((name) => /^(erledigt|done|fertig|completed?)$/i.test(plain(name))) ?? candidates[0] ?? "";
-    if (!doneProp) throw new PlanFailure("Keine Erledigt-Spalte (Checkbox oder Status) in der Datenbank.");
+    doneProp = candidates.find((name) => /^(erledigt|done|fertig|completed?)$/i.test(plainName(name))) ?? candidates[0] ?? "";
+    if (!doneProp) {
+      if (!habit) throw new PlanFailure("Keine Erledigt-Spalte (Checkbox oder Status) in der Datenbank.");
+      doneProp = habit.formula;
+    }
     doneType = properties[doneProp]?.type === "status" ? "status" : "checkbox";
   }
   const wantedDate = `${wanted.dateProp ?? ""}`.trim();
@@ -292,7 +327,8 @@ export function databaseSchema(properties: Record<string, PropertyDef>, wanted: 
   } else {
     dateProp = names.find((name) => properties[name]?.type === "date") ?? "";
   }
-  return { titleProp, doneProp, doneType, dateProp };
+  const base: DatabaseSchema = { titleProp, doneProp, doneType, dateProp };
+  return habit ? { ...base, habit } : base;
 }
 
 /** Reads the database schema (GET /databases/{id}). */
@@ -312,7 +348,8 @@ export async function fetchDatabaseSchema(
 /** The query body for today's tasks: date equals today or empty. */
 export function taskQueryBody(schema: DatabaseSchema, today: string, cursor?: string): Record<string, unknown> {
   const body: Record<string, unknown> = { page_size: 100 };
-  if (schema.dateProp) {
+  // A habit tracker lists every habit every day, whatever the rows' dates are.
+  if (schema.dateProp && !schema.habit) {
     body.filter = {
       or: [
         { property: schema.dateProp, date: { equals: today } },
@@ -333,7 +370,12 @@ export function parseTaskPages(rows: unknown[], schema: DatabaseSchema, today: s
     const props = page.properties ?? {};
     const text = plainText(props[schema.titleProp]?.title) || "(Aufgabe ohne Text)";
     const doneValue = props[schema.doneProp];
-    const checked = schema.doneType === "status" ? isDoneStatus(doneValue?.status) : doneValue?.checkbox === true;
+    const formula = (props[schema.habit?.formula ?? ""]?.formula ?? null) as { type?: string; boolean?: boolean } | null;
+    const checked = schema.habit
+      ? formula?.type === "boolean" && formula.boolean === true
+      : schema.doneType === "status"
+        ? isDoneStatus(doneValue?.status)
+        : doneValue?.checkbox === true;
     const dateStart = `${((props[schema.dateProp]?.date as { start?: string } | undefined)?.start ?? "")}`.slice(0, 10);
     tasks.push({
       id: page.id,
@@ -378,7 +420,10 @@ export async function fetchDatabaseTasks(
     if (res.data?.has_more === true && next) cursor = next;
     else break;
   }
-  return parseTaskPages(rows, schema, today);
+  const tasks = parseTaskPages(rows, schema, today);
+  if (!schema.habit) return tasks;
+  const habit = { formula: schema.habit.formula, recordDb: schema.habit.recordDb, trackerDb: databaseId };
+  return tasks.map((task) => ({ ...task, habit }));
 }
 
 /* --------------------------------------------------------------- tick */
@@ -409,6 +454,28 @@ export async function tickPlanItem(
     let res: NotionReply;
     if (item.kind === "todo") {
       res = await req("PATCH", `/blocks/${item.id}`, { to_do: { checked: true } });
+    } else if (item.habit) {
+      // Habit tracker: like the "Do Now" button, add a record page for today.
+      const { recordDb, trackerDb } = item.habit;
+      const meta = await req("GET", `/databases/${recordDb}`);
+      if (meta.status < 200 || meta.status >= 300) {
+        return { ok: false, error: notionError(meta.status, meta.data) };
+      }
+      const props = (meta.data?.properties ?? {}) as Record<string, PropertyDef>;
+      const backName = Object.keys(props).find((name) => {
+        const relation = props[name]?.relation as { database_id?: string } | undefined;
+        return props[name]?.type === "relation" && normId(relation?.database_id) === normId(trackerDb);
+      });
+      const dateName = Object.keys(props).find((name) => props[name]?.type === "date");
+      if (!backName) return { ok: false, error: "In der Datensatz-Datenbank fehlt die Verknüpfung zur Gewohnheit." };
+      if (!dateName) return { ok: false, error: "In der Datensatz-Datenbank fehlt eine Datum-Spalte." };
+      res = await req("POST", "/pages", {
+        parent: { database_id: recordDb },
+        properties: {
+          [backName]: { relation: [{ id: item.id }] },
+          [dateName]: { date: { start: dayKey() } },
+        },
+      });
     } else {
       const prop = item.doneProp || "Erledigt";
       const value = item.doneType === "status" ? { status: { name: "Done" } } : { checkbox: true };
@@ -439,7 +506,17 @@ function sanitizeItem(raw: unknown): PlanItem | null {
     doneProp: typeof item.doneProp === "string" ? item.doneProp : undefined,
     doneType: item.doneType === "status" ? "status" : item.doneType === "checkbox" ? "checkbox" : undefined,
     date: typeof item.date === "string" ? item.date : undefined,
+    habit: sanitizeHabit(item.habit),
   };
+}
+
+function sanitizeHabit(raw: unknown): PlanItem["habit"] | undefined {
+  const habit = raw as Partial<NonNullable<PlanItem["habit"]>> | null;
+  if (!habit || typeof habit !== "object") return undefined;
+  const { formula, recordDb, trackerDb } = habit;
+  if (typeof formula !== "string" || typeof recordDb !== "string" || typeof trackerDb !== "string") return undefined;
+  if (!formula || !recordDb || !trackerDb) return undefined;
+  return { formula, recordDb, trackerDb };
 }
 
 export function readPlanCache(): PlanCache | null {
@@ -617,6 +694,7 @@ export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): {
 }[] {
   if (!cache) return [];
   return openPlanItems(cache.items)
+    .filter((item) => !item.habit)
     .slice(0, 20)
     .map((item) => ({
       id: item.id,
