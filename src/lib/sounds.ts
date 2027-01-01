@@ -302,3 +302,213 @@ export function newSoundId(): string {
   if (cryptoApi && typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+/* ------------------------------------------------- playback options */
+
+export type RepeatMode = "off" | "one" | "all";
+
+/** Repeat, shuffle and sleep timer, remembered between starts. */
+export interface SoundPlayerOptions {
+  repeat: RepeatMode;
+  shuffle: boolean;
+  /** Chosen sleep timer in minutes: 0 (off), 15, 30 or 60. */
+  sleepMinutes: number;
+}
+
+export const SOUND_OPTIONS_KEY = "smk.sounds.options.v1";
+export const SLEEP_CHOICES = [15, 30, 60] as const;
+
+export function defaultSoundOptions(): SoundPlayerOptions {
+  return { repeat: "off", shuffle: false, sleepMinutes: 0 };
+}
+
+export function normalizeRepeat(value: unknown): RepeatMode {
+  return value === "one" || value === "all" ? value : "off";
+}
+
+export function normalizeSleepMinutes(value: unknown): number {
+  const minutes = Math.round(Number(value ?? 0));
+  return (SLEEP_CHOICES as readonly number[]).includes(minutes) ? minutes : 0;
+}
+
+export function normalizeSoundOptions(raw: unknown): SoundPlayerOptions {
+  const source = raw && typeof raw === "object" ? (raw as Partial<SoundPlayerOptions>) : {};
+  return {
+    repeat: normalizeRepeat(source.repeat),
+    shuffle: source.shuffle === true,
+    sleepMinutes: normalizeSleepMinutes(source.sleepMinutes),
+  };
+}
+
+type StorageLike = Pick<Storage, "getItem" | "setItem">;
+
+function optionStorage(): StorageLike | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function loadSoundOptions(storage: StorageLike | null = optionStorage()): SoundPlayerOptions {
+  try {
+    const raw = storage?.getItem(SOUND_OPTIONS_KEY);
+    return normalizeSoundOptions(raw ? JSON.parse(raw) : null);
+  } catch {
+    return defaultSoundOptions();
+  }
+}
+
+export function saveSoundOptions(
+  options: SoundPlayerOptions,
+  storage: StorageLike | null = optionStorage(),
+): SoundPlayerOptions {
+  const clean = normalizeSoundOptions(options);
+  try {
+    storage?.setItem(SOUND_OPTIONS_KEY, JSON.stringify(clean));
+  } catch {
+    // private mode: options still hold for this run
+  }
+  return clean;
+}
+
+/** Fisher-Yates shuffle on a copy, with an injectable random for tests. */
+export function shuffleList<T>(items: T[], rng: () => number = Math.random): T[] {
+  const copy = [...items];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const pick = Math.min(index, Math.max(0, Math.floor(rng() * (index + 1))));
+    const value = copy[index];
+    copy[index] = copy[pick];
+    copy[pick] = value;
+  }
+  return copy;
+}
+
+/** The play order for a queue: shuffled with the chosen start first, or unchanged. */
+export function playOrder(
+  ids: string[],
+  options: { shuffle: boolean; firstId?: string; rng?: () => number },
+): string[] {
+  const clean = (ids ?? []).filter(
+    (id, index) => typeof id === "string" && id.length > 0 && ids.indexOf(id) === index,
+  );
+  const first = options.firstId && clean.includes(options.firstId) ? options.firstId : "";
+  if (!options.shuffle) return clean;
+  const rest = shuffleList(
+    clean.filter((id) => id !== first),
+    options.rng ?? Math.random,
+  );
+  return first ? [first, ...rest] : rest;
+}
+
+/** Next track after the current one. Returns -1 when the queue ends. */
+export function nextTrackIndex(index: number, length: number, repeat: RepeatMode): number {
+  if (length <= 0) return -1;
+  const current = Math.min(Math.max(0, Math.trunc(index)), length - 1);
+  if (repeat === "one") return current;
+  if (current + 1 < length) return current + 1;
+  return repeat === "all" ? 0 : -1;
+}
+
+/** Previous track; repeat all wraps from the first to the last. */
+export function previousTrackIndex(index: number, length: number, repeat: RepeatMode): number {
+  if (length <= 0) return -1;
+  const current = Math.min(Math.max(0, Math.trunc(index)), length - 1);
+  if (current > 0) return current - 1;
+  return repeat === "all" ? length - 1 : 0;
+}
+
+/* ------------------------------------------------------- sleep timer */
+
+export function sleepTimerMs(minutes: number): number {
+  const value = Math.round(Number(minutes));
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(24 * 60, value) * 60_000;
+}
+
+export function sleepRemainingMs(endsAt: number, now: number = Date.now()): number {
+  if (!Number.isFinite(endsAt) || endsAt <= 0) return 0;
+  return Math.max(0, Math.round(endsAt - now));
+}
+
+export function sleepMinutesLeft(endsAt: number, now: number = Date.now()): number {
+  const left = sleepRemainingMs(endsAt, now);
+  return left > 0 ? Math.ceil(left / 60_000) : 0;
+}
+
+/* ------------------------------------------------------------ share */
+
+/** What the Android share sheet gets: one file via ACTION_SEND. */
+export interface ShareIntentSpec {
+  action: "android.intent.action.SEND";
+  type: string;
+  streamExtra: "android.intent.extra.STREAM";
+  chooser: true;
+  flags: string[];
+}
+
+export function shareIntentSpec(name: string, type: string): ShareIntentSpec {
+  const mime = soundType(type, name) || "audio/mpeg";
+  return {
+    action: "android.intent.action.SEND",
+    type: mime,
+    streamExtra: "android.intent.extra.STREAM",
+    chooser: true,
+    flags: ["FLAG_GRANT_READ_URI_PERMISSION"],
+  };
+}
+
+export interface SharePayload {
+  name: string;
+  type: string;
+  data: string;
+}
+
+/** The exact payload the native share call sends. */
+export function sharePayload(name: string, type: string, data: string): SharePayload {
+  const spec = shareIntentSpec(name, type);
+  return { name, type: spec.type, data };
+}
+
+export function downloadBlob(name: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+export type BrowserShareOutcome = "shared" | "downloaded" | "cancelled" | "failed";
+
+/**
+ * Browser fallback: Web Share API with the file when the browser can share
+ * files, else a normal download.
+ */
+export async function shareBlobInBrowser(name: string, type: string, blob: Blob): Promise<BrowserShareOutcome> {
+  try {
+    const nav = navigator as Navigator & {
+      canShare?: (data?: { files?: File[] }) => boolean;
+      share?: (data: { files?: File[]; title?: string; text?: string }) => Promise<void>;
+    };
+    if (typeof nav.share === "function") {
+      const file = new File([blob], name, { type: type || "audio/mpeg" });
+      const canShareFiles = typeof nav.canShare === "function" ? nav.canShare({ files: [file] }) : false;
+      if (canShareFiles) {
+        try {
+          await nav.share({ files: [file], title: name, text: name });
+          return "shared";
+        } catch (error) {
+          if (error instanceof Error && error.name === "AbortError") return "cancelled";
+          return "failed";
+        }
+      }
+    }
+  } catch {
+    // sharing failed: fall back to a normal download
+  }
+  downloadBlob(name, blob);
+  return "downloaded";
+}

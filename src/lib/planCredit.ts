@@ -76,6 +76,74 @@ function writeLocal(state: PlanCreditDay): void {
   }
 }
 
+/** Window event: a task credit changed today's paid minutes. */
+export const PLAN_CREDIT_EVENT = "smk:plan-credit";
+
+/** Today's plan credit as the app shows it (paid minutes and paid task ids). */
+export interface PlanCreditToday {
+  day: string;
+  paid: number;
+  ids: string[];
+}
+
+/** Reads today's credit record from the local preview store. */
+export function readPlanCreditToday(day: string = dayKey()): PlanCreditToday {
+  const local = readLocal();
+  if (!local || local.day !== day) return { day, paid: 0, ids: [] };
+  return {
+    day,
+    paid: Math.max(0, Math.round(local.minutes)),
+    ids: local.ids.filter((value) => typeof value === "string" && value.length > 0),
+  };
+}
+
+export interface TaskCreditBadge {
+  kind: "open" | "limit" | "paid";
+  /** Minutes this task still pays today. */
+  minutes: number;
+  /** Short text for the badge. */
+  label: string;
+}
+
+/**
+ * Badge for one open task: "+N Min", "Limit erreicht" when today's cap is
+ * used up, or "bezahlt" when this task already paid today. N is cut to the
+ * minutes still left under the daily cap.
+ */
+export function taskCreditBadge(
+  id: string,
+  bonus: number,
+  state: PlanCreditToday | null | undefined,
+  cap: number,
+  day: string = dayKey(),
+): TaskCreditBadge {
+  const cleanId = `${id ?? ""}`.trim();
+  const sameDay = Boolean(state && state.day === day);
+  const ids = sameDay && state ? state.ids : [];
+  const paidToday = sameDay && state ? Math.max(0, Math.round(state.paid)) : 0;
+  if (cleanId && ids.includes(cleanId)) return { kind: "paid", minutes: 0, label: "bezahlt" };
+  const room = Math.max(0, Math.max(0, Math.round(cap)) - paidToday);
+  if (room <= 0) return { kind: "limit", minutes: 0, label: "Limit erreicht" };
+  const wholeBonus = Math.max(0, Math.min(30, Math.round(Number.isFinite(bonus) ? bonus : 0)));
+  const minutes = Math.min(wholeBonus, room);
+  return { kind: "open", minutes, label: `+${minutes} Min` };
+}
+
+/** Note after a ticked task, saying how many minutes went to debt first. */
+export function creditNote(text: string, minutes: number, debtMinutes = 0, accountMinutes?: number): string {
+  const whole = Math.max(0, Math.round(minutes));
+  const debt = Math.min(whole, Math.max(0, Math.round(debtMinutes)));
+  const account =
+    accountMinutes === undefined ? Math.max(0, whole - debt) : Math.max(0, Math.round(accountMinutes));
+  if (whole <= 0) return `„${text}“ erledigt · Tageslimit für Aufgaben erreicht.`;
+  if (debt > 0) {
+    return account > 0
+      ? `„${text}“ erledigt · ${debt} Min tilgen Schulden, ${account} Min aufs Konto.`
+      : `„${text}“ erledigt · ${debt} Min tilgen Schulden.`;
+  }
+  return `„${text}“ erledigt · +${whole} Min für dein Konto.`;
+}
+
 /** Browser preview: credits one task for today and remembers it. */
 export function creditPlanTaskToday(
   id: string,

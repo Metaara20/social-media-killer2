@@ -3,7 +3,9 @@ package app.socialmediakiller;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
+import androidx.core.content.FileProvider;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -75,6 +77,51 @@ public final class SoundFile {
         } catch (Exception error) {
             result.put("ok", false);
             result.put("message", "Speichern hat nicht geklappt.");
+            return result;
+        }
+    }
+
+    /**
+     * Writes a copy into the app's own external sound folder and opens the
+     * Android share sheet with a FileProvider content URI for it.
+     */
+    public static JSObject share(Context context, String rawName, String rawType, String data) {
+        JSObject result = new JSObject();
+        result.put("ok", false);
+        String name = cleanName(rawName);
+        String mime = mimeOf(rawType, name);
+        byte[] bytes;
+        try {
+            bytes = Base64.decode(data == null ? "" : data, Base64.DEFAULT);
+        } catch (Exception error) {
+            result.put("message", "Die Datei ließ sich nicht lesen.");
+            return result;
+        }
+        try {
+            File base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (base == null) base = new File(context.getFilesDir(), "downloads");
+            File dir = new File(base, FOLDER);
+            //noinspection ResultOfMethodCallIgnored
+            if (!dir.exists()) dir.mkdirs();
+            File file = new File(dir, name);
+            try (FileOutputStream stream = new FileOutputStream(file)) {
+                stream.write(bytes);
+            }
+            Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", file);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType(mime);
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_SUBJECT, name);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "Teilen");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(chooser);
+            result.put("ok", true);
+            result.put("path", file.getAbsolutePath());
+            result.put("uri", uri.toString());
+            return result;
+        } catch (Exception error) {
+            result.put("message", "Teilen hat nicht geklappt.");
             return result;
         }
     }

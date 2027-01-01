@@ -99,6 +99,7 @@ export const DEFAULT_SETTINGS: Settings = {
   planMaxMinutes: 15,
   planWay: true,
   planTaskMinutes: {},
+  soundsBackground: true,
   theme: "dark",
   homeOrder: ["today", "streak", "tiles", "party"],
   homeHidden: [],
@@ -417,6 +418,7 @@ export function parseState(raw: string | null): AppState {
         planMaxMinutes: clampNum((settings as { planMaxMinutes?: unknown }).planMaxMinutes, 15, 0, 60),
         planWay: (settings as { planWay?: unknown }).planWay !== false,
         planTaskMinutes: loadTaskMinutes((settings as { planTaskMinutes?: unknown }).planTaskMinutes),
+        soundsBackground: (settings as { soundsBackground?: unknown }).soundsBackground !== false,
         theme:
           settings.theme === "light" || settings.theme === "system" ? settings.theme : "dark",
         homeOrder: sanitizeHomeOrder((settings as { homeOrder?: unknown }).homeOrder),
@@ -710,6 +712,7 @@ export interface SettingsPatch {
   planMaxMinutes?: number;
   planWay?: boolean;
   planTaskMinutes?: Record<string, number>;
+  soundsBackground?: boolean;
   theme?: ThemePref;
   homeOrder?: HomeCardId[];
   homeHidden?: HomeCardId[];

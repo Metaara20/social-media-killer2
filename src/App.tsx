@@ -13,6 +13,7 @@ import { ACTIVITIES } from "./lib/types";
 import { buildDayPlan, vocabAlternative } from "./lib/learn";
 import { listSounds } from "./lib/sounds";
 import { openPlanItems, readPlanCache } from "./lib/dailyPlan";
+import { setBackgroundEnabled } from "./lib/soundPlayer";
 import { scheduleLearnReminder, watchLearnTap } from "./lib/learnNotify";
 import { cancelWeeklySummary, scheduleWeeklySummary } from "./lib/weeklyNotify";
 import { markNotionAuto, notionAutoDue, notionConfigured, notionToken, syncNotion } from "./lib/notion";
@@ -124,6 +125,11 @@ export default function App() {
     media.addEventListener?.("change", onChange);
     return () => media.removeEventListener?.("change", onChange);
   }, [state.settings.theme]);
+
+  // "Im Hintergrund weiterspielen": off stops a sound when the app hides.
+  useEffect(() => {
+    setBackgroundEnabled(state.settings.soundsBackground !== false);
+  }, [state.settings.soundsBackground]);
 
   // Once, on the very first start: recommend a PIN without blocking anything.
   useEffect(() => {

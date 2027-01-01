@@ -1,5 +1,6 @@
 package app.socialmediakiller;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AppOpsManager;
 import android.app.NotificationManager;
@@ -22,11 +23,14 @@ import androidx.activity.result.contract.ActivityResultContracts;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import android.app.PendingIntent;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
@@ -45,8 +49,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.TreeMap;
 
-@CapacitorPlugin(name = "Guard")
+@CapacitorPlugin(
+        name = "Guard",
+        permissions = {
+                @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }),
+                @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+        })
 public class GuardPlugin extends Plugin {
+
+    /** The native Vietnamese recognizer, one per plugin. */
+    private VoiceListener voice = null;
 
     /** The sign-in call that waits for Google's consent screen. */
     private PluginCall authorizationCall = null;
@@ -571,6 +583,118 @@ public class GuardPlugin extends Plugin {
         call.resolve(SoundFile.save(getContext(), name, type, data));
     }
 
+    /* --------------------------------------------------------- voice */
+
+    /** Is a speech recognizer there, and is the Google one installed? */
+    @PluginMethod
+    public void listenAvailable(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("available", VoiceListener.available(getContext()));
+        result.put("google", VoiceListener.googleInstalled(getContext()));
+        result.put("lastError", VoiceListener.lastError());
+        result.put("lastResult", VoiceListener.lastResult());
+        call.resolve(result);
+    }
+
+    /** Starts one Vietnamese recognition. Old runs are stopped first. */
+    @PluginMethod
+    public void listenStart(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            JSObject result = new JSObject();
+            result.put("ok", false);
+            result.put("error", "Mikrofon-Berechtigung fehlt");
+            call.resolve(result);
+            return;
+        }
+        String language = call.getString("language", "vi-VN");
+        Integer maxSeconds = call.getInt("maxSeconds", 8);
+        String prefer = call.getString("prefer", "online");
+        if (voice == null) {
+            voice = new VoiceListener(getContext(), (event, data) -> notifyListeners(event, data));
+        }
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        result.put("prefer", prefer == null ? "online" : prefer);
+        call.resolve(result);
+        voice.start(language == null ? "vi-VN" : language, maxSeconds == null ? 8 : maxSeconds);
+    }
+
+    /** Stops the running recognition and frees the recognizer. */
+    @PluginMethod
+    public void listenStop(PluginCall call) {
+        if (voice != null) voice.stop();
+        call.resolve();
+    }
+
+    /** Microphone permission without asking: granted, asked before, can ask again. */
+    @PluginMethod
+    public void listenPermission(PluginCall call) {
+        call.resolve(micPermissionStatus());
+    }
+
+    /** Shows Android's microphone dialog once. */
+    @PluginMethod
+    public void requestListenPermission(PluginCall call) {
+        getContext().getSharedPreferences("smk-voice", Context.MODE_PRIVATE)
+                .edit().putBoolean("micAsked", true).apply();
+        requestPermissionForAlias("microphone", call, "microphonePermission");
+    }
+
+    @PermissionCallback
+    private void microphonePermission(PluginCall call) {
+        JSObject result = micPermissionStatus();
+        if (call != null) call.resolve(result);
+    }
+
+    private JSObject micPermissionStatus() {
+        boolean granted = getPermissionState("microphone") == PermissionState.GRANTED;
+        boolean asked = getContext().getSharedPreferences("smk-voice", Context.MODE_PRIVATE).getBoolean("micAsked", false);
+        boolean canAskAgain = granted;
+        if (!granted) {
+            boolean rationale = false;
+            try {
+                Activity activity = getActivity();
+                rationale = activity != null
+                        && activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+            } catch (Exception ignored) {
+                rationale = false;
+            }
+            // After the first "no" Android can still ask again; only a second
+            // "no" (or "don't ask again") makes the dialog unavailable.
+            canAskAgain = rationale || !asked;
+        }
+        JSObject result = new JSObject();
+        result.put("granted", granted);
+        result.put("asked", asked);
+        result.put("canAskAgain", canAskAgain);
+        return result;
+    }
+
+    /** Remembers that the microphone dialog was shown, then reports the answer. */
+    @PluginMethod
+    public void markMicAsked(PluginCall call) {
+        getContext().getSharedPreferences("smk-voice", Context.MODE_PRIVATE)
+                .edit().putBoolean("micAsked", true).apply();
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        call.resolve(result);
+    }
+
+    /** Opens this app's Android settings page (for a permanently denied permission). */
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Could not open the app settings", error);
+        }
+    }
+
     /** Starts background playback of one sound or a whole collection. */
     @PluginMethod
     public void soundPlay(PluginCall call) {
@@ -578,15 +702,78 @@ public class GuardPlugin extends Plugin {
         Integer index = call.getInt("index", 0);
         Boolean loop = call.getBoolean("loop", false);
         String label = call.getString("label", "Sounds");
+        String repeat = call.getString("repeat", "");
         SoundService.play(
                 getContext(),
                 tracks,
                 index == null ? 0 : index,
                 loop != null && loop,
-                label == null ? "Sounds" : label);
+                label == null ? "Sounds" : label,
+                repeat == null ? "" : repeat);
         JSObject result = new JSObject();
         result.put("ok", true);
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void soundNext(PluginCall call) {
+        SoundService.next(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void soundPrevious(PluginCall call) {
+        SoundService.previous(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void soundSeek(PluginCall call) {
+        Integer position = call.getInt("positionMs", 0);
+        SoundService.seek(getContext(), position == null ? 0 : position);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void soundSetRepeat(PluginCall call) {
+        SoundService.setRepeat(getContext(), call.getString("repeat", "off"));
+        call.resolve();
+    }
+
+    /** Android 13+ notification permission, asked at the first sound play. */
+    @PluginMethod
+    public void soundNotificationPermission(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("granted", Build.VERSION.SDK_INT < 33 || getPermissionState("notifications") == PermissionState.GRANTED);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void requestSoundNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 33) {
+            JSObject result = new JSObject();
+            result.put("granted", true);
+            call.resolve(result);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "soundNotificationCallback");
+    }
+
+    @PermissionCallback
+    private void soundNotificationCallback(PluginCall call) {
+        if (call == null) return;
+        JSObject result = new JSObject();
+        result.put("granted", getPermissionState("notifications") == PermissionState.GRANTED);
+        call.resolve(result);
+    }
+
+    /** Opens the Android share sheet with a saved copy of this sound. */
+    @PluginMethod
+    public void shareSound(PluginCall call) {
+        String name = call.getString("name", "Sound.mp3");
+        String type = call.getString("type", "");
+        String data = call.getString("data", "");
+        call.resolve(SoundFile.share(getContext(), name, type, data));
     }
 
     /** Pause keeps the place; resume continues from there. */
@@ -612,6 +799,12 @@ public class GuardPlugin extends Plugin {
     @PluginMethod
     public void soundStatus(PluginCall call) {
         call.resolve(SoundService.status());
+    }
+
+    /** Today's paid minutes and paid task ids, for the badges in the app. */
+    @PluginMethod
+    public void planCreditState(PluginCall call) {
+        call.resolve(GuardService.planCreditState(getContext()));
     }
 
     /** Credits a Daily Plan task after the app got Notion's confirmation. */

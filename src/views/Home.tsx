@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AccountCard } from "../components/AccountCard";
+import { SoundMiniPlayer } from "../components/SoundMiniPlayer";
 import { ReadyCheck } from "../components/ReadyCheck";
 import { DailyPlanCard } from "../components/DailyPlanCard";
 import { PartyCard } from "../components/Party";
@@ -83,9 +84,13 @@ export function HomeView({
     };
     load();
     const id = setInterval(load, 2000);
+    // A finished task credit refreshes the ring at once, so CountUp rolls
+    // from the old to the new value without waiting for the next poll.
+    window.addEventListener("smk:plan-credit", load);
     return () => {
       alive = false;
       clearInterval(id);
+      window.removeEventListener("smk:plan-credit", load);
     };
   }, [native]);
 
@@ -387,6 +392,7 @@ export function HomeView({
         onTasks={() => onTasks?.()}
         onBorrow={() => void borrow()}
       />
+      {<SoundMiniPlayer />}
     </div>
   );
 }

@@ -90,6 +90,8 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- The Google speech service is preferred when another recognizer is default. -->
+        <package android:name="com.google.android.googlequicksearchbox" />
         <!-- TTS engine, so the Vietnamese voice can be found. -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />

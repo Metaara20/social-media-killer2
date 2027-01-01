@@ -83,6 +83,8 @@ export interface GuardDebug {
   whyEnabled: boolean;
   /** Is Google connected, so the mail way may appear? */
   gmailConnected: boolean;
+  /** Last German speech recognition error code or message, for the debug card. */
+  voiceError: string;
   /** Is a Google client ID part of this build? */
   gmailConfigured: boolean;
   /** The connected address, empty when none. */
@@ -159,6 +161,12 @@ interface GuardApi {
   openOverlaySettings(): Promise<void>;
   openBatterySettings(): Promise<void>;
   openNotificationSettings(): Promise<void>;
+  openAppSettings(): Promise<void>;
+  listenAvailable(): Promise<{ available?: boolean; google?: boolean; lastError?: string; lastResult?: string }>;
+  listenStart(options: { language: string; maxSeconds: number; prefer: string }): Promise<{ ok?: boolean; error?: string }>;
+  listenStop(): Promise<void>;
+  listenPermission(): Promise<{ granted?: boolean; asked?: boolean; canAskAgain?: boolean }>;
+  requestListenPermission(): Promise<{ granted?: boolean; asked?: boolean; canAskAgain?: boolean }>;
   configure(options: {
     groups: string;
     bonus: number;
@@ -227,12 +235,33 @@ interface GuardApi {
   takeSharedMedia(): Promise<SharedMedia>;
   downloadTikTokSound(options: { text: string }): Promise<SharedMedia>;
   saveSound(options: { name: string; type: string; data: string }): Promise<SavedSound>;
-  soundPlay(options: { tracks: string; index: number; loop: boolean; label: string }): Promise<{ ok?: boolean }>;
+  soundPlay(options: {
+    tracks: string;
+    index: number;
+    loop: boolean;
+    label: string;
+    repeat?: string;
+  }): Promise<{ ok?: boolean }>;
   soundPause(): Promise<void>;
   soundResume(): Promise<void>;
   soundStop(): Promise<void>;
+  soundNext(): Promise<void>;
+  soundPrevious(): Promise<void>;
+  soundSeek(options: { positionMs: number }): Promise<void>;
+  soundSetRepeat(options: { repeat: string }): Promise<void>;
   soundStatus(): Promise<NativeSoundStatus>;
-  creditPlanTask(options: { id: string; bonus: number }): Promise<{ ok?: boolean; minutes?: number }>;
+  soundNotificationPermission(): Promise<{ granted?: boolean }>;
+  requestSoundNotificationPermission(): Promise<{ granted?: boolean }>;
+  shareSound(options: { name: string; type: string; data: string }): Promise<{ ok?: boolean; path?: string; uri?: string; message?: string }>;
+  planCreditState(): Promise<{ day?: string; paid?: number; cap?: number; ids?: string[] }>;
+  creditPlanTask(options: { id: string; bonus: number }): Promise<{
+    ok?: boolean;
+    minutes?: number;
+    debtMinutes?: number;
+    accountMinutes?: number;
+    paidToday?: number;
+    cap?: number;
+  }>;
   openLastBlocked(): Promise<void>;
   refresh(): Promise<void>;
   resetAccount(): Promise<void>;
@@ -437,6 +466,104 @@ export async function openBatterySettings(): Promise<void> {
 export async function openNotificationSettings(): Promise<void> {
   if (!isNativeApp()) return;
   await Guard.openNotificationSettings().catch(() => undefined);
+}
+
+/** Opens this app's own Android settings page. */
+export async function openAppSettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.openAppSettings().catch(() => undefined);
+}
+
+/* ------------------------------------------------------------- voice */
+
+export interface MicPermissionState {
+  granted: boolean;
+  /** The system dialog was shown at least once. */
+  asked: boolean;
+  /** False after a permanent denial: only the app settings can help now. */
+  canAskAgain: boolean;
+}
+
+const readMic = (raw: { granted?: boolean; asked?: boolean; canAskAgain?: boolean } | null | undefined): MicPermissionState => ({
+  granted: raw?.granted === true,
+  asked: raw?.asked === true,
+  canAskAgain: raw?.granted === true || raw?.canAskAgain !== false,
+});
+
+export async function micPermission(): Promise<MicPermissionState> {
+  if (!isNativeApp()) return { granted: false, asked: false, canAskAgain: false };
+  try {
+    return readMic(await Guard.listenPermission());
+  } catch {
+    return { granted: false, asked: false, canAskAgain: true };
+  }
+}
+
+export async function requestMicPermission(): Promise<MicPermissionState> {
+  if (!isNativeApp()) return { granted: false, asked: false, canAskAgain: false };
+  try {
+    return readMic(await Guard.requestListenPermission());
+  } catch {
+    return { granted: false, asked: true, canAskAgain: true };
+  }
+}
+
+export async function voiceAvailable(): Promise<{ available: boolean; google: boolean; lastError: string }> {
+  if (!isNativeApp()) return { available: false, google: false, lastError: "" };
+  try {
+    const raw = await Guard.listenAvailable();
+    return {
+      available: raw?.available === true,
+      google: raw?.google === true,
+      lastError: `${raw?.lastError ?? ""}`,
+    };
+  } catch {
+    return { available: false, google: false, lastError: "" };
+  }
+}
+
+export async function listenStartNative(options: {
+  language: string;
+  maxSeconds: number;
+  prefer: string;
+}): Promise<{ ok: boolean; error: string }> {
+  if (!isNativeApp()) return { ok: false, error: "Spracherkennung gibt es nur in der App." };
+  try {
+    const raw = await Guard.listenStart(options);
+    return { ok: raw?.ok !== false, error: `${raw?.error ?? ""}` };
+  } catch {
+    return { ok: false, error: "Spracherkennung hat nicht geklappt" };
+  }
+}
+
+export async function listenStopNative(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.listenStop().catch(() => undefined);
+}
+
+/** Listens to a native event from the guard plugin. */
+export async function addGuardListener(
+  event: string,
+  handler: (data: Record<string, unknown>) => void,
+): Promise<{ remove: () => void }> {
+  const api = Guard as unknown as {
+    addListener?: (name: string, fn: (data: Record<string, unknown>) => void) => Promise<{ remove: () => Promise<void> | void }>;
+  };
+  if (!isNativeApp() || typeof api.addListener !== "function") return { remove: () => undefined };
+  try {
+    const handle = await api.addListener(event, handler);
+    return {
+      remove: () => {
+        try {
+          void handle?.remove?.();
+        } catch {
+          // already removed
+        }
+      },
+    };
+  } catch {
+    return { remove: () => undefined };
+  }
 }
 
 /** The apps that can actually be launched on this phone, or a known list in a browser. */
@@ -751,6 +878,7 @@ export async function guardDebug(): Promise<GuardDebug | null> {
         raw.mailFilter === "promotions" || raw.mailFilter === "old30" ? raw.mailFilter : "inbox",
       planTasks: num(raw.planTasks),
       planHasToken: raw.planHasToken === true,
+      voiceError: `${raw.voiceError ?? ""}`,
     };
   } catch {
     return null;
@@ -828,10 +956,11 @@ export async function nativeSoundPlay(
   index: number,
   loop: boolean,
   label: string,
+  repeat: "off" | "one" | "all" = "off",
 ): Promise<boolean> {
   if (!isNativeApp()) return false;
   try {
-    const result = await Guard.soundPlay({ tracks: JSON.stringify(tracks), index, loop, label });
+    const result = await Guard.soundPlay({ tracks: JSON.stringify(tracks), index, loop, label, repeat });
     return result?.ok !== false;
   } catch {
     return false;
@@ -851,6 +980,62 @@ export async function nativeSoundResume(): Promise<void> {
 export async function nativeSoundStop(): Promise<void> {
   if (!isNativeApp()) return;
   await Guard.soundStop().catch(() => undefined);
+}
+
+export async function nativeSoundNext(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundNext().catch(() => undefined);
+}
+
+export async function nativeSoundPrevious(): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundPrevious().catch(() => undefined);
+}
+
+export async function nativeSoundSeek(positionMs: number): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundSeek({ positionMs: Math.max(0, Math.round(positionMs)) }).catch(() => undefined);
+}
+
+export async function nativeSoundSetRepeat(repeat: string): Promise<void> {
+  if (!isNativeApp()) return;
+  await Guard.soundSetRepeat({ repeat }).catch(() => undefined);
+}
+
+export async function nativeSoundNotificationPermission(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    return (await Guard.soundNotificationPermission())?.granted === true;
+  } catch {
+    return true;
+  }
+}
+
+export async function requestNativeSoundNotificationPermission(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    return (await Guard.requestSoundNotificationPermission())?.granted === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens Android's share sheet with a FileProvider URI for this sound. */
+export async function shareSoundToPhone(
+  name: string,
+  type: string,
+  blob: Blob,
+): Promise<{ ok: boolean; message?: string }> {
+  if (!isNativeApp()) return { ok: false, message: "Das geht nur in der Android-App." };
+  try {
+    const data = await blobToBase64(blob);
+    const result = await Guard.shareSound({ name, type, data });
+    return result?.ok === true
+      ? { ok: true }
+      : { ok: false, message: result?.message || "Teilen hat nicht geklappt." };
+  } catch {
+    return { ok: false, message: "Teilen hat nicht geklappt." };
+  }
 }
 
 export async function nativeSoundStatus(): Promise<NativeSoundStatus | null> {
@@ -886,23 +1071,85 @@ export function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+/** Answer of one task credit: minutes, and how they split between debt and free time. */
+export interface PlanCreditResult {
+  ok: boolean;
+  minutes: number;
+  debtMinutes: number;
+  accountMinutes: number;
+  paidToday: number;
+  cap: number;
+}
+
+const creditNumber = (value: unknown): number => {
+  const number = Number(value ?? 0);
+  return Number.isFinite(number) ? Math.max(0, Math.round(number)) : 0;
+};
+
 /**
  * Credits a Daily Plan task in the guard after Notion confirmed the tick in
- * the app. Returns the minutes the account got (0 when the daily cap is
- * reached or the task already paid today). The lock screen flow uses the
- * same rule.
+ * the app. Reports the minutes and where they went. On failure ok is false,
+ * so the app can retry only the credit (idempotent per task id).
  */
-export async function creditPlanTaskInGuard(id: string, bonus: number): Promise<number> {
-  if (!isNativeApp()) return 0;
+export async function creditPlanTaskInGuardResult(id: string, bonus: number): Promise<PlanCreditResult> {
+  const failed: PlanCreditResult = {
+    ok: false,
+    minutes: 0,
+    debtMinutes: 0,
+    accountMinutes: 0,
+    paidToday: 0,
+    cap: 0,
+  };
+  if (!isNativeApp()) return failed;
   try {
     const result = await Guard.creditPlanTask({
       id,
       bonus: Math.max(0, Math.min(30, Math.round(bonus))),
     });
-    const minutes = Number(result?.minutes ?? 0);
-    return Number.isFinite(minutes) ? Math.max(0, Math.round(minutes)) : 0;
+    if (!result || result.ok === false) return failed;
+    const minutes = creditNumber(result.minutes);
+    const debtMinutes = Math.min(minutes, creditNumber(result.debtMinutes));
+    const accountMinutes =
+      typeof result.accountMinutes === "number" && Number.isFinite(result.accountMinutes)
+        ? Math.max(0, Math.round(result.accountMinutes))
+        : Math.max(0, minutes - debtMinutes);
+    return {
+      ok: true,
+      minutes,
+      debtMinutes,
+      accountMinutes,
+      paidToday: creditNumber(result.paidToday),
+      cap: creditNumber(result.cap),
+    };
   } catch {
-    return 0;
+    return failed;
+  }
+}
+
+export async function creditPlanTaskInGuard(id: string, bonus: number): Promise<number> {
+  const result = await creditPlanTaskInGuardResult(id, bonus);
+  return result.ok ? result.minutes : 0;
+}
+
+/** Today's plan credit state from the guard, or null in a browser or on error. */
+export async function planCreditStateInGuard(): Promise<{
+  day: string;
+  paid: number;
+  cap: number;
+  ids: string[];
+} | null> {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = await Guard.planCreditState();
+    if (!raw || typeof raw !== "object") return null;
+    return {
+      day: `${raw.day ?? ""}`,
+      paid: creditNumber(raw.paid),
+      cap: creditNumber(raw.cap),
+      ids: Array.isArray(raw.ids) ? raw.ids.map((value) => `${value ?? ""}`).filter(Boolean) : [],
+    };
+  } catch {
+    return null;
   }
 }
 

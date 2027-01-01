@@ -7,7 +7,14 @@
  */
 
 import { Capacitor } from "@capacitor/core";
-import { SPOKEN_MATCH, similarity } from "./learn";
+import { SPOKEN_MATCH, normalizeVi, similarity } from "./learn";
+import {
+  addGuardListener,
+  listenStartNative,
+  listenStopNative,
+  micPermission,
+  voiceAvailable,
+} from "./guard";
 
 const VI = "vi-VN";
 
@@ -124,16 +131,69 @@ export async function stopSpeaking(): Promise<void> {
 
 /* ------------------------------------------------------------- listen */
 
+/** German reasons for the recognizer errors, keyed by plain names. */
+export const LISTEN_ERROR_REASONS: Record<string, string> = {
+  network: "Kein Internet für die Spracherkennung",
+  no_match: "Nichts verstanden",
+  speech_timeout: "Nichts gehört",
+  audio: "Mikrofon nicht verfügbar",
+  permissions: "Mikrofon-Berechtigung fehlt",
+  busy: "Erkennung ist noch beschäftigt",
+  language: "Vietnamesisch fehlt bei der Spracherkennung",
+  unavailable: "Spracherkennung ist auf diesem Gerät nicht verfügbar",
+  unknown: "Spracherkennung hat nicht geklappt",
+};
+
+/** Android SpeechRecognizer error codes, as strings the app can show. */
+const ERROR_CODE_NAMES: Record<number, string> = {
+  1: "network", // ERROR_NETWORK_TIMEOUT
+  2: "network", // ERROR_NETWORK
+  3: "audio", // ERROR_AUDIO
+  4: "unknown", // ERROR_SERVER
+  5: "unknown", // ERROR_CLIENT
+  6: "speech_timeout", // ERROR_SPEECH_TIMEOUT
+  7: "no_match", // ERROR_NO_MATCH
+  8: "busy", // ERROR_RECOGNIZER_BUSY
+  9: "permissions", // ERROR_INSUFFICIENT_PERMISSIONS
+  10: "unknown", // ERROR_TOO_MANY_REQUESTS
+  11: "network", // ERROR_SERVER_DISCONNECTED
+  12: "language", // ERROR_LANGUAGE_NOT_SUPPORTED
+  13: "language", // ERROR_LANGUAGE_UNAVAILABLE
+  14: "language", // ERROR_CANNOT_CHECK_SUPPORT
+  15: "unknown", // ERROR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS
+};
+
+/** Turns a numeric code or a code name into one stable error key. */
+export function listenErrorKey(code: number | string | null | undefined): string {
+  const text = `${code ?? ""}`.trim().toLowerCase();
+  if (!text) return "unknown";
+  if (/^\d+$/.test(text)) return ERROR_CODE_NAMES[Number(text)] ?? "unknown";
+  if (text.includes("network") || text === "internet") return "network";
+  if (text.includes("no_match") || text === "nomatch") return "no_match";
+  if (text.includes("speech_timeout")) return "speech_timeout";
+  if (text === "timeout") return "speech_timeout";
+  if (text.includes("language") || text.includes("not_supported") || text.includes("notsupported")) {
+    return "language";
+  }
+  if (text.includes("permission")) return "permissions";
+  if (text.includes("busy")) return "busy";
+  if (text.includes("audio") || text.includes("microphone")) return "audio";
+  if (text.includes("unavailable") || text.includes("not_available") || text.includes("notavailable")) {
+    return "unavailable";
+  }
+  return "unknown";
+}
+
+/** Short German reason for an error code or name. */
+export function listenErrorReason(code: number | string | null | undefined): string {
+  return LISTEN_ERROR_REASONS[listenErrorKey(code)] ?? LISTEN_ERROR_REASONS.unknown;
+}
+
 /** Whether a pronunciation check could work at all on this device. */
 export async function speechAvailable(): Promise<boolean> {
   if (isNativePlatform()) {
-    try {
-      const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
-      const result = await SpeechRecognition.available();
-      return Boolean(result?.available);
-    } catch {
-      return false;
-    }
+    const info = await voiceAvailable();
+    return info.available;
   }
   if (typeof window === "undefined") return false;
   const scope = window as unknown as Record<string, unknown>;
@@ -147,6 +207,57 @@ export interface HeardResult {
   score: number;
   /** score >= 0.8, the course's bar for "close enough". */
   close: boolean;
+  /** German reason when no speech could be checked. */
+  error?: string;
+  /** Error key such as "permissions" or "language"; empty on a result. */
+  code?: string;
+}
+
+/** Live values while the microphone listens. */
+export interface ListenEvents {
+  onReady?: () => void;
+  /** Microphone level, 0…1, already smoothed. */
+  onLevel?: (rms: number) => void;
+  /** Words heard so far. */
+  onPartial?: (text: string) => void;
+}
+
+/**
+ * Compares every alternative with the target and takes the best one,
+ * tone-insensitive. Returns null when no alternative has text.
+ */
+export function bestSpokenMatch(target: string, matches: string[]): HeardResult | null {
+  let best: HeardResult | null = null;
+  for (const raw of matches ?? []) {
+    const heard = `${raw ?? ""}`.trim();
+    if (!heard) continue;
+    const score = spokenSimilarity(target, heard);
+    if (!best || score > best.score) {
+      best = { heard, score, close: spokenClose(target, heard) };
+    }
+  }
+  return best;
+}
+
+export interface SpeechAttemptOutcome {
+  nextAttempts: number;
+  failed: boolean;
+  close: boolean;
+  /** True when no try is used: no speech could be checked. */
+  technical: boolean;
+}
+
+/**
+ * One attempt after listening. Only recognised but wrong speech costs a try;
+ * a technical error keeps the count and never fails the card.
+ */
+export function resolveSpeechAttempt(attempts: number, result: HeardResult, maxTries = 3): SpeechAttemptOutcome {
+  const before = Math.max(0, Math.round(attempts));
+  const limit = Math.max(1, Math.round(maxTries));
+  if (result.error) return { nextAttempts: before, failed: false, close: false, technical: true };
+  if (result.close) return { nextAttempts: before, failed: false, close: true, technical: false };
+  const next = before + 1;
+  return { nextAttempts: next, failed: next >= limit, close: false, technical: false };
 }
 
 interface SpeechRecognitionLike {
@@ -181,34 +292,89 @@ function webRecognition(): SpeechRecognitionLike | null {
   }
 }
 
-async function listenNative(target: string, seconds: number): Promise<HeardResult | null> {
-  try {
-    const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
-    const permission = await SpeechRecognition.checkPermissions();
-    let allowed = permission?.speechRecognition === "granted";
-    if (!allowed) {
-      const asked = await SpeechRecognition.requestPermissions();
-      allowed = asked?.speechRecognition === "granted";
-    }
-    if (!allowed) return null;
-    const started = await Promise.race([
-      SpeechRecognition.start({
-        language: VI,
-        maxResults: 1,
-        prompt: "",
-        partialResults: false,
-        popup: false,
-      }),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), seconds * 1000)),
-    ]);
-    const heard = `${(started as { matches?: string[] } | null)?.matches?.[0] ?? ""}`.trim();
-    if (!heard) return null;
-    await SpeechRecognition.stop().catch(() => undefined);
-    const score = spokenSimilarity(target, heard);
-    return { heard, score, close: spokenClose(target, heard) };
-  } catch {
-    return null;
-  }
+async function listenNative(target: string, seconds: number, events?: ListenEvents): Promise<HeardResult> {
+  const fail = (code: string, reason?: string): HeardResult => ({
+    heard: "",
+    score: 0,
+    close: false,
+    code,
+    error: reason || listenErrorReason(code),
+  });
+
+  const info = await voiceAvailable();
+  if (!info.available) return fail("unavailable");
+  const permission = await micPermission();
+  if (!permission.granted) return fail("permissions");
+
+  const handles: { remove: () => void }[] = [];
+  return new Promise<HeardResult>((resolve) => {
+    let settled = false;
+    let resultTimer = 0;
+    const finish = (value: HeardResult) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(resultTimer);
+      for (const handle of handles) {
+        try {
+          handle.remove();
+        } catch {
+          // already gone
+        }
+      }
+      void listenStopNative();
+      resolve(value);
+    };
+
+    void (async () => {
+      handles.push(
+        await addGuardListener("listenReady", () => {
+          events?.onReady?.();
+        }),
+      );
+      handles.push(
+        await addGuardListener("listenLevel", (data) => {
+          const rms = Number(data?.rms ?? 0);
+          if (Number.isFinite(rms)) events?.onLevel?.(Math.min(1, Math.max(0, rms)));
+        }),
+      );
+      handles.push(
+        await addGuardListener("listenPartial", (data) => {
+          const text = `${data?.text ?? ""}`.trim();
+          if (text) events?.onPartial?.(text);
+        }),
+      );
+      handles.push(
+        await addGuardListener("listenResult", (data) => {
+          const raw = Array.isArray(data?.matches) ? (data.matches as unknown[]) : [];
+          const best = bestSpokenMatch(target, raw.map((item) => `${item ?? ""}`));
+          if (best) finish(best);
+          else finish(fail("no_match"));
+        }),
+      );
+      handles.push(
+        await addGuardListener("listenError", (data) => {
+          const code = data?.code as number | string | undefined;
+          const reason = `${data?.reason ?? ""}`.trim();
+          const key = listenErrorKey(code);
+          finish({
+            heard: "",
+            score: 0,
+            close: false,
+            code: key,
+            error: reason || listenErrorReason(key),
+          });
+        }),
+      );
+      if (settled) return;
+      const started = await listenStartNative({ language: VI, maxSeconds: seconds, prefer: "online" });
+      if (!started.ok) {
+        finish(fail("permissions", started.error || undefined));
+        return;
+      }
+      // The native side ends after `seconds`; this guard only catches a lost event.
+      resultTimer = window.setTimeout(() => finish(fail("speech_timeout")), (seconds + 3) * 1000);
+    })();
+  });
 }
 
 async function listenWeb(target: string, seconds: number): Promise<HeardResult | null> {
@@ -250,11 +416,42 @@ async function listenWeb(target: string, seconds: number): Promise<HeardResult |
 }
 
 /**
- * Listens once and compares with the target, tone marks ignored. Returns null
- * when the device has no recognition, no permission, or heard nothing — the
- * caller shows the fallback then, never a blocked card.
+ * Listens once and compares with the target, tone marks ignored. Returns the
+ * best heard alternative or a technical error with a calm German reason.
  */
-export async function listenOnce(target: string, seconds = 7): Promise<HeardResult | null> {
-  if (isNativePlatform()) return listenNative(target, seconds);
-  return listenWeb(target, seconds);
+export async function listenOnce(target: string, seconds = 8, events?: ListenEvents): Promise<HeardResult> {
+  if (isNativePlatform()) return listenNative(target, seconds, events);
+  const web = await listenWeb(target, seconds);
+  if (web) return web;
+  const supported =
+    typeof window !== "undefined" &&
+    Boolean(
+      (window as unknown as Record<string, unknown>).SpeechRecognition ||
+        (window as unknown as Record<string, unknown>).webkitSpeechRecognition,
+    );
+  return supported
+    ? { heard: "", score: 0, close: false, code: "speech_timeout", error: listenErrorReason("speech_timeout") }
+    : {
+        heard: "",
+        score: 0,
+        close: false,
+        code: "unavailable",
+        error: "Spracherkennung ist in diesem Browser nicht verfügbar",
+      };
+}
+
+/** Parts of the target for the "Fast" view: marks the syllables that differ. */
+export interface TargetPart {
+  text: string;
+  diff: boolean;
+}
+
+export function markDifferences(target: string, heard: string): TargetPart[] {
+  const targetWords = `${target ?? ""}`.trim().split(/\s+/).filter(Boolean);
+  const heardNorm = ` ${normalizeVi(heard)} `;
+  return targetWords.map((word) => {
+    const norm = normalizeVi(word);
+    const same = norm.length > 0 && heardNorm.includes(` ${norm} `);
+    return { text: word, diff: !same };
+  });
 }

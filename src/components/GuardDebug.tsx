@@ -158,6 +158,10 @@ export function GuardDebugCard() {
             <b>{data.learnQueued}</b>
           </div>
           <div className="debug-row">
+            <span>Spracherkennung zuletzt</span>
+            <b className={data.voiceError ? "neg" : undefined}>{data.voiceError || "—"}</b>
+          </div>
+          <div className="debug-row">
             <span>Ablauf</span>
             <b>{data.flow || "—"}</b>
           </div>

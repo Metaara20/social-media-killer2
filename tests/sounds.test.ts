@@ -2,16 +2,31 @@ import { describe, expect, test } from "bun:test";
 import {
   MIN_CLIP_SECONDS,
   SILENCE_TAIL_SECONDS,
+  SOUND_OPTIONS_KEY,
   audibleEnd,
   autoEnd,
   clampTrim,
   cleanIds,
   collectionLabel,
   collectionName,
+  defaultSoundOptions,
   formatClock,
+  loadSoundOptions,
   moveItem,
+  nextTrackIndex,
+  normalizeSleepMinutes,
+  normalizeSoundOptions,
+  playOrder,
+  previousTrackIndex,
   round10,
+  saveSoundOptions,
+  shareIntentSpec,
+  sharePayload,
   sharedName,
+  shuffleList,
+  sleepMinutesLeft,
+  sleepRemainingMs,
+  sleepTimerMs,
   soundFileName,
   soundName,
   soundType,
@@ -183,5 +198,127 @@ describe("tiktokLink", () => {
   test("ignores other links and plain text", () => {
     expect(tiktokLink("https://example.com/tiktok.com")).toBe("");
     expect(tiktokLink("kein Link")).toBe("");
+  });
+});
+
+describe("repeat and shuffle order", () => {
+  test("shuffle gives a permutation and keeps the chosen start first", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    const values = [0.9, 0.1, 0.5, 0.2, 0.7];
+    let call = 0;
+    const rng = () => values[call++ % values.length] ?? 0;
+    const order = playOrder(ids, { shuffle: true, firstId: "c", rng });
+    expect(order[0]).toBe("c");
+    expect([...order].sort()).toEqual([...ids].sort());
+    expect(order).toHaveLength(5);
+  });
+
+  test("shuffleList leaves the input list alone", () => {
+    const original = ["a", "b", "c"];
+    const shuffled = shuffleList(original, () => 0);
+    expect(original).toEqual(["a", "b", "c"]);
+    expect([...shuffled].sort()).toEqual(["a", "b", "c"]);
+  });
+
+  test("without shuffle the queue order stays as it is and duplicates drop out", () => {
+    expect(playOrder(["b", "a", "b", "c"], { shuffle: false, firstId: "a" })).toEqual(["b", "a", "c"]);
+  });
+
+  test("next track follows repeat off, repeat one and repeat all", () => {
+    expect(nextTrackIndex(0, 3, "off")).toBe(1);
+    expect(nextTrackIndex(2, 3, "off")).toBe(-1);
+    expect(nextTrackIndex(2, 3, "all")).toBe(0);
+    expect(nextTrackIndex(1, 3, "one")).toBe(1);
+    expect(nextTrackIndex(0, 0, "all")).toBe(-1);
+  });
+
+  test("previous wraps only with repeat all", () => {
+    expect(previousTrackIndex(2, 3, "off")).toBe(1);
+    expect(previousTrackIndex(0, 3, "off")).toBe(0);
+    expect(previousTrackIndex(0, 3, "all")).toBe(2);
+  });
+});
+
+describe("sleep timer", () => {
+  test("only 0, 15, 30 and 60 minutes are allowed", () => {
+    expect(normalizeSleepMinutes(15)).toBe(15);
+    expect(normalizeSleepMinutes(30)).toBe(30);
+    expect(normalizeSleepMinutes(60)).toBe(60);
+    expect(normalizeSleepMinutes(12)).toBe(0);
+    expect(normalizeSleepMinutes("45")).toBe(0);
+    expect(normalizeSleepMinutes(undefined)).toBe(0);
+  });
+
+  test("turns minutes into milliseconds and counts down", () => {
+    expect(sleepTimerMs(15)).toBe(15 * 60_000);
+    expect(sleepTimerMs(0)).toBe(0);
+    expect(sleepTimerMs(-5)).toBe(0);
+    const ends = 1_000_000;
+    expect(sleepRemainingMs(ends, 900_000)).toBe(100_000);
+    expect(sleepRemainingMs(ends, 1_200_000)).toBe(0);
+    expect(sleepMinutesLeft(ends, 900_000)).toBe(2);
+    expect(sleepMinutesLeft(ends, 1_200_000)).toBe(0);
+    expect(sleepRemainingMs(0, 500)).toBe(0);
+  });
+});
+
+describe("sound options memory", () => {
+  function fakeStorage() {
+    const values = new Map<string, string>();
+    return {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+      dump: () => values,
+    };
+  }
+
+  test("repeat, shuffle and sleep timer are saved and loaded again", () => {
+    const storage = fakeStorage();
+    expect(loadSoundOptions(storage)).toEqual(defaultSoundOptions());
+    saveSoundOptions({ repeat: "all", shuffle: true, sleepMinutes: 30 }, storage);
+    expect(JSON.parse(storage.dump().get(SOUND_OPTIONS_KEY) ?? "{}")).toEqual({
+      repeat: "all",
+      shuffle: true,
+      sleepMinutes: 30,
+    });
+    expect(loadSoundOptions(storage)).toEqual({ repeat: "all", shuffle: true, sleepMinutes: 30 });
+  });
+
+  test("broken saved options fall back to safe defaults", () => {
+    expect(normalizeSoundOptions({ repeat: "weird", shuffle: "yes", sleepMinutes: 99 })).toEqual({
+      repeat: "off",
+      shuffle: false,
+      sleepMinutes: 0,
+    });
+    const storage = fakeStorage();
+    storage.setItem(SOUND_OPTIONS_KEY, "not json");
+    expect(loadSoundOptions(storage)).toEqual(defaultSoundOptions());
+  });
+});
+
+describe("share intent", () => {
+  test("builds the Android share sheet spec for a saved sound", () => {
+    expect(shareIntentSpec("Regen", "audio/mpeg")).toEqual({
+      action: "android.intent.action.SEND",
+      type: "audio/mpeg",
+      streamExtra: "android.intent.extra.STREAM",
+      chooser: true,
+      flags: ["FLAG_GRANT_READ_URI_PERMISSION"],
+    });
+  });
+
+  test("takes the MIME type from the file name when the type is missing", () => {
+    expect(shareIntentSpec("Regen.wav", "").type).toBe("audio/wav");
+    expect(shareIntentSpec("Clip", "").type).toBe("audio/mpeg");
+  });
+
+  test("the payload carries the same type as the intent", () => {
+    expect(sharePayload("Regen.mp3", "audio/mpeg", "QUJD")).toEqual({
+      name: "Regen.mp3",
+      type: "audio/mpeg",
+      data: "QUJD",
+    });
   });
 });

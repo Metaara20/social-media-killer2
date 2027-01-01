@@ -1,18 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { DangerAction } from "../components/Safety";
+import { SoundMiniPlayer } from "../components/SoundMiniPlayer";
 import { CollectionsCard } from "./SoundCollections";
 import {
-  blobToBase64,
   downloadTikTokSound,
   isNativeApp,
-  nativeSoundPlay,
-  nativeSoundResume,
-  nativeSoundStatus,
-  nativeSoundStop,
+  nativeSoundNotificationPermission,
+  requestNativeSoundNotificationPermission,
   saveSoundToPhone,
+  shareSoundToPhone,
   sharedFileUrl,
   takeSharedMedia,
-  type NativeSoundTrack,
 } from "../lib/guard";
 import {
   MIN_CLIP_SECONDS,
@@ -26,22 +24,26 @@ import {
   putSound,
   removeSound,
   round10,
+  shareBlobInBrowser,
   sharedName,
   soundFileName,
   soundName,
   soundType,
   tiktokLink,
+  type RepeatMode,
   type StoredCollection,
   type StoredSound,
 } from "../lib/sounds";
-
-/** What plays right now: one sound, or a collection in its order. */
-interface Queue {
-  ids: string[];
-  index: number;
-  /** "Sounds" for a single sound, "Sammlung: Name" for a collection. */
-  label: string;
-}
+import {
+  playQueue,
+  setRepeatOption,
+  setShuffleOption,
+  setSleepOption,
+  stopPlayback,
+  togglePlayback,
+} from "../lib/soundPlayer";
+import { useSoundPlayer } from "../lib/useSoundPlayer";
+import { updateSettings, useApp } from "../lib/store";
 
 /**
  * The sound area: short clips from the phone, played, looped and trimmed.
@@ -50,34 +52,28 @@ interface Queue {
  */
 export function SoundsView({ onBack }: { onBack: () => void }) {
   const native = isNativeApp();
+  const state = useApp();
+  const settings = state.settings;
+  const snap = useSoundPlayer();
   const [sounds, setSounds] = useState<StoredSound[] | null>(null);
   const soundsRef = useRef<StoredSound[] | null>(null);
   const [openId, setOpenId] = useState("");
-  const [queue, setQueueState] = useState<Queue | null>(null);
-  const queueRef = useRef<Queue | null>(null);
-  /** What to play again when the lock screen says "Play" after a stop. */
-  const lastRef = useRef<Queue | null>(null);
-  const [position, setPosition] = useState(0);
   const [busyImport, setBusyImport] = useState(false);
   /** What the share side says right now, e.g. while a TikTok sound loads. */
   const [note, setNote] = useState("");
   const [cutting, setCutting] = useState("");
   const [saving, setSaving] = useState("");
+  const [sharing, setSharing] = useState("");
   const [error, setError] = useState("");
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const urlRef = useRef("");
-  const tokenRef = useRef(0);
+  /** After saving: "Gespeichert in Downloads" with a "Teilen" action. */
+  const [saved, setSaved] = useState<{ soundId: string; name: string } | null>(null);
+  const notifAsked = useRef(false);
 
-  const playing = queue ? queue.ids[queue.index] ?? "" : "";
+  const playing = snap.active ? snap.id : "";
 
   const setList = (next: StoredSound[]) => {
     soundsRef.current = next;
     setSounds(next);
-  };
-
-  const setQueue = (next: Queue | null) => {
-    queueRef.current = next;
-    setQueueState(next);
   };
 
   useEffect(() => {
@@ -88,7 +84,9 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         // A shared clip may have landed while the list was loading.
         const current = soundsRef.current ?? [];
         const seen = new Set(current.map((item) => item.id));
-        setList([...current, ...list.filter((item) => !seen.has(item.id))].sort((a, b) => b.addedAt - a.addedAt));
+        setList(
+          [...current, ...list.filter((item) => !seen.has(item.id))].sort((a, b) => b.addedAt - a.addedAt),
+        );
       })
       .catch(() => {
         if (alive) {
@@ -101,305 +99,59 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     };
   }, []);
 
-  // Leaving the screen stops the sound and frees the file link. In the
-  // Android app the native player also runs while the screen is off; only
-  // this screen's unmount stops it.
-  useEffect(() => {
-    if (!native) audioRef.current = new Audio();
-    return () => {
-      tokenRef.current += 1;
-      if (native) void nativeSoundStop();
-      audioRef.current?.pause();
-      audioRef.current = null;
-      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-      urlRef.current = "";
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const stopPlayback = () => {
-    tokenRef.current += 1;
-    if (native) void nativeSoundStop();
-    const audio = audioRef.current;
-    const current = queueRef.current;
-    const sound = current ? soundsRef.current?.find((item) => item.id === current.ids[current.index]) : undefined;
-    if (audio) {
-      audio.pause();
-      if (sound) audio.currentTime = sound.start;
-    }
-    setPosition(sound ? sound.start : 0);
-    setQueue(null);
-  };
-
-  /** Loads the sound at startIndex (skipping missing ones) and plays it. */
-  const playFrom = async (ids: string[], startIndex: number, label: string) => {
-    let index = Math.max(0, startIndex);
-    while (index < ids.length && !soundsRef.current?.some((item) => item.id === ids[index])) index += 1;
-    if (index >= ids.length) {
-      stopPlayback();
-      return;
-    }
-    const sound = soundsRef.current?.find((item) => item.id === ids[index]);
-    if (!sound) return;
-
-    // Android app: hand the queue to the background player. It keeps playing
-    // with the screen off and shows the lock screen line and notification.
-    if (native) {
-      const token = ++tokenRef.current;
-      setError("");
-      try {
-        const queueSounds = ids
-          .map((id) => soundsRef.current?.find((item) => item.id === id))
-          .filter((item): item is StoredSound => Boolean(item));
-        const nativeIndex = Math.max(0, queueSounds.findIndex((item) => item.id === sound.id));
-        const tracks: NativeSoundTrack[] = [];
-        for (const item of queueSounds) {
-          tracks.push({
-            id: item.id,
-            name: item.name,
-            type: item.blob.type || "audio/mpeg",
-            data: await blobToBase64(item.blob),
-            startMs: Math.round(item.start * 1000),
-            endMs: Math.round(item.end * 1000),
-          });
-          if (token !== tokenRef.current) return;
-        }
-        const ok = await nativeSoundPlay(
-          tracks,
-          nativeIndex,
-          sound.loop && queueSounds.length === 1,
-          label || "Sounds",
-        );
-        if (token !== tokenRef.current) return;
-        if (!ok) throw new Error("Diese Datei lässt sich nicht abspielen.");
-        const next: Queue = { ids: queueSounds.map((item) => item.id), index: nativeIndex, label };
-        lastRef.current = next;
-        setQueue(next);
-        setPosition(sound.start);
-      } catch (failure) {
-        if (token !== tokenRef.current) return;
-        queueRef.current = null;
-        setQueueState(null);
-        setError(failure instanceof Error ? failure.message : "Diese Datei lässt sich nicht abspielen.");
-      }
-      return;
-    }
-
-    const audio = audioRef.current;
-    if (!audio) return;
-    const token = ++tokenRef.current;
+  /**
+   * Android 13+: ask once at the first play, with one calm line first.
+   * Without the permission the sound still plays, only without notification.
+   */
+  const ensureNotificationPermission = async () => {
+    if (!native || notifAsked.current) return;
+    notifAsked.current = true;
     try {
-      audio.pause();
-      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-      urlRef.current = URL.createObjectURL(sound.blob);
-      audio.src = urlRef.current;
-      audio.load();
-      await new Promise<void>((resolve, reject) => {
-        const onReady = () => {
-          audio.removeEventListener("error", onError);
-          resolve();
-        };
-        const onError = () => {
-          audio.removeEventListener("loadedmetadata", onReady);
-          reject(new Error("Diese Datei lässt sich nicht abspielen."));
-        };
-        audio.addEventListener("loadedmetadata", onReady);
-        audio.addEventListener("error", onError);
-      });
-      if (token !== tokenRef.current) return;
-      audio.currentTime = sound.start;
-      setPosition(sound.start);
-      await audio.play();
-      if (token !== tokenRef.current) return;
-      const next: Queue = { ids, index, label };
-      lastRef.current = next;
-      setQueue(next);
-    } catch (failure) {
-      if (token !== tokenRef.current) return;
-      queueRef.current = null;
-      setQueueState(null);
-      setError(failure instanceof Error ? failure.message : "Diese Datei lässt sich nicht abspielen.");
+      if (await nativeSoundNotificationPermission()) return;
+      setNote(
+        "Für die Steuerung in der Benachrichtigung fragt Android jetzt nach der Erlaubnis. Du kannst sie ablehnen – der Sound läuft trotzdem.",
+      );
+      await new Promise((resolve) => window.setTimeout(resolve, 700));
+      await requestNativeSoundNotificationPermission();
+    } finally {
+      setNote("");
     }
   };
 
-  const togglePlay = (sound: StoredSound) => {
+  const startPlayback = async (list: StoredSound[], startId: string, queueLabel: string) => {
     setError("");
-    if (playing === sound.id) {
-      stopPlayback();
-      return;
-    }
-    void playFrom([sound.id], 0, "Sounds");
+    await ensureNotificationPermission();
+    const ok = await playQueue(list, startId, queueLabel);
+    if (!ok) setError("Diese Datei lässt sich nicht abspielen.");
   };
 
-  /** One step forward or back inside the running collection. */
-  const skip = (delta: number) => {
-    const current = queueRef.current;
-    if (!current) return;
-    const target = current.index + delta;
-    if (target < 0) return;
-    if (target >= current.ids.length) {
-      stopPlayback();
+  const toggleSound = (sound: StoredSound) => {
+    setError("");
+    if (snap.active && snap.id === sound.id) {
+      void togglePlayback();
       return;
     }
-    void playFrom(current.ids, target, current.label);
+    void startPlayback([sound], sound.id, "Sounds");
   };
-
-  const resume = () => {
-    if (native) {
-      if (queueRef.current) void nativeSoundResume();
-      else {
-        const last = lastRef.current;
-        if (last) void playFrom(last.ids, last.index, last.label);
-      }
-      return;
-    }
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (queueRef.current) {
-      void audio.play().catch(() => undefined);
-      return;
-    }
-    const last = lastRef.current;
-    if (last) void playFrom(last.ids, last.index, last.label);
-  };
-
-  // The lock screen and Bluetooth buttons call these; a ref keeps them current.
-  const actionsRef = useRef({ resume: () => {}, stop: () => {}, next: () => {}, prev: () => {} });
-  actionsRef.current = { resume, stop: stopPlayback, next: () => skip(1), prev: () => skip(-1) };
-
-  // Play, pause, next and previous from the lock screen, the shade and Bluetooth.
-  // In the Android app the native background player owns the lock screen line.
-  useEffect(() => {
-    if (native) return;
-    if (!("mediaSession" in navigator)) return;
-    const session = navigator.mediaSession;
-    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
-      try {
-        session.setActionHandler(action, handler);
-      } catch {
-        // this device does not know that button; playing still works
-      }
-    };
-    set("play", () => actionsRef.current.resume());
-    set("pause", () => actionsRef.current.stop());
-    set("stop", () => {
-      actionsRef.current.stop();
-      lastRef.current = null;
-    });
-    set("nexttrack", () => actionsRef.current.next());
-    set("previoustrack", () => actionsRef.current.prev());
-    return () => {
-      for (const action of ["play", "pause", "stop", "nexttrack", "previoustrack"] as MediaSessionAction[]) {
-        set(action, null);
-      }
-    };
-  }, []);
-
-  const queueLabel = queue?.label ?? "";
-
-  // The line the lock screen shows for the sound that plays right now.
-  useEffect(() => {
-    if (native) return;
-    if (!("mediaSession" in navigator)) return;
-    const session = navigator.mediaSession;
-    const sound = playing ? soundsRef.current?.find((item) => item.id === playing) : undefined;
-    try {
-      if (sound) {
-        session.metadata = new MediaMetadata({
-          title: sound.name,
-          artist: queueLabel || "Sounds",
-          album: "Social Media Killer",
-        });
-        session.playbackState = "playing";
-      } else {
-        session.metadata = null;
-        session.playbackState = "none";
-      }
-    } catch {
-      // the lock screen line is a bonus; playing works without it
-    }
-  }, [playing, queueLabel]);
-
-  // While a clip plays: show the position and stop (or loop/continue) at the end.
-  // Browser only; the Android app asks its background player instead.
-  useEffect(() => {
-    if (native || !playing) return;
-    const id = window.setInterval(() => {
-      const audio = audioRef.current;
-      const current = queueRef.current;
-      if (!audio || !current) return;
-      const sound = soundsRef.current?.find((item) => item.id === current.ids[current.index]);
-      if (!sound) return;
-      setPosition(audio.currentTime);
-      if (audio.currentTime < sound.end - 0.02) return;
-      if (current.ids.length === 1) {
-        // A single sound repeats when "Wiederholen" is on, otherwise it ends.
-        if (sound.loop) {
-          audio.currentTime = sound.start;
-        } else {
-          stopPlayback();
-        }
-      } else if (current.index + 1 < current.ids.length) {
-        void playFrom(current.ids, current.index + 1, current.label);
-      } else {
-        stopPlayback();
-      }
-    }, 50);
-    return () => window.clearInterval(id);
-  }, [playing]);
-
-  // Android app: the native player chooses the next sound on its own. Poll
-  // it for the position and the current track so the list stays in step.
-  useEffect(() => {
-    if (!native || !playing) return;
-    let alive = true;
-    let busy = false;
-    const id = window.setInterval(() => {
-      if (busy) return;
-      busy = true;
-      void nativeSoundStatus()
-        .then((status) => {
-          if (!alive) return;
-          const current = queueRef.current;
-          if (!current) return;
-          if (!status || !status.active) {
-            queueRef.current = null;
-            setQueueState(null);
-            setPosition(0);
-            return;
-          }
-          const nextIndex = Math.min(Math.max(0, status.index), current.ids.length - 1);
-          if (nextIndex !== current.index) setQueue({ ...current, index: nextIndex });
-          const sound = soundsRef.current?.find((item) => item.id === current.ids[nextIndex]);
-          if (sound) setPosition(Math.min(sound.end, Math.max(sound.start, status.positionMs / 1000)));
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          busy = false;
-        });
-    }, 250);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, playing]);
 
   /** Plays a collection from its first sound; a second tap stops it. */
   const playCollection = (collection: StoredCollection) => {
     setError("");
     const label = collectionLabel(collection.name);
-    if (queueRef.current?.label === label) {
-      stopPlayback();
+    if (snap.active && snap.label === label) {
+      void stopPlayback();
       return;
     }
     const known = new Set((soundsRef.current ?? []).map((item) => item.id));
     const ids = collection.soundIds.filter((id) => known.has(id));
-    if (ids.length === 0) {
+    const list = ids
+      .map((id) => soundsRef.current?.find((item) => item.id === id))
+      .filter((item): item is StoredSound => Boolean(item));
+    if (list.length === 0) {
       setError("Diese Sammlung hat noch keine Sounds.");
       return;
     }
-    void playFrom(ids, 0, label);
+    void startPlayback(list, list[0].id, label);
   };
 
   const patchSound = (id: string, patch: Partial<StoredSound>) => {
@@ -414,8 +166,6 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   const trim = (sound: StoredSound, start: number, end: number) => {
     const safe = clampTrim(start, end, sound.duration);
     patchSound(sound.id, safe);
-    const audio = audioRef.current;
-    if (audio && playing === sound.id && audio.currentTime > safe.end) audio.currentTime = safe.start;
   };
 
   const importFiles = async (files: FileList | null) => {
@@ -542,15 +292,44 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     setSaving(sound.id);
     setError("");
     setNote("");
+    setSaved(null);
     const type = soundType(sound.blob.type, sound.name);
     const name = soundFileName(sound.name, type);
     const done = await saveSoundToPhone(name, type, sound.blob);
     setSaving("");
     if (done.ok) {
-      setNote(isNativeApp() ? `„${name}“ ist jetzt im Ordner „Download/Social Media Killer“.` : `„${name}“ wurde heruntergeladen.`);
+      setSaved({ soundId: sound.id, name });
     } else {
       setError(done.message || "Speichern hat nicht geklappt.");
     }
+  };
+
+  const shareSound = async (sound: StoredSound) => {
+    if (sharing) return;
+    setSharing(sound.id);
+    setError("");
+    setNote("");
+    const type = soundType(sound.blob.type, sound.name);
+    const name = soundFileName(sound.name, type);
+    if (isNativeApp()) {
+      const done = await shareSoundToPhone(name, type, sound.blob);
+      if (!done.ok) setError(done.message || "Teilen hat nicht geklappt.");
+    } else {
+      const outcome = await shareBlobInBrowser(name, type, sound.blob);
+      if (outcome === "downloaded") setNote(`„${name}“ wurde heruntergeladen.`);
+      else if (outcome === "failed") setError("Teilen hat nicht geklappt.");
+    }
+    setSharing("");
+  };
+
+  const shareSaved = async () => {
+    if (!saved) return;
+    const sound = (soundsRef.current ?? []).find((item) => item.id === saved.soundId);
+    if (!sound) {
+      setError("Der Sound ist nicht mehr da. Speichere ihn noch einmal.");
+      return;
+    }
+    await shareSound(sound);
   };
 
   const cutSilence = async (sound: StoredSound) => {
@@ -567,7 +346,7 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   };
 
   const remove = async (id: string) => {
-    if (playing === id) stopPlayback();
+    if (playing === id) void stopPlayback();
     try {
       await removeSound(id);
     } catch {
@@ -576,7 +355,10 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
     }
     setList((soundsRef.current ?? []).filter((item) => item.id !== id));
     if (openId === id) setOpenId("");
+    if (saved?.soundId === id) setSaved(null);
   };
+
+  const queueLabel = snap.active ? snap.label : "";
 
   return (
     <div className="view sounds-view">
@@ -606,13 +388,24 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         </label>
         {note && <p className="tiny">{note}</p>}
         {error && <p className="tiny neg">{error}</p>}
+        {saved && (
+          <p className="tiny saved-note" role="status">
+            {isNativeApp() ? "Gespeichert in Downloads" : "Gespeichert"}{" "}
+            <button type="button" className="link-btn saved-share" onClick={() => void shareSaved()}>
+              Teilen
+            </button>
+          </p>
+        )}
 
         {sounds === null && <p className="tiny">Wird geladen …</p>}
 
         {sounds !== null && sounds.length === 0 && (
           <div className="empty-state">
             <b>Noch keine Sounds</b>
-            <small>Tippe auf „Sounds hinzufügen“ und wähle eine Ton-Datei vom Handy, oder teile ein Video (z. B. aus TikTok) an die App.</small>
+            <small>
+              Tippe auf „Sounds hinzufügen“ und wähle eine Ton-Datei vom Handy, oder teile ein Video (z. B. aus TikTok)
+              an die App.
+            </small>
           </div>
         )}
 
@@ -620,7 +413,7 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
           <ul className="sound-list">
             {sounds.map((sound) => {
               const open = openId === sound.id;
-              const isPlaying = playing === sound.id;
+              const current = playing === sound.id;
               const startMax = Math.max(0, sound.end - MIN_CLIP_SECONDS);
               const endMin = Math.min(sound.duration, sound.start + MIN_CLIP_SECONDS);
               return (
@@ -628,11 +421,13 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
                   <div className="sound-head">
                     <button
                       type="button"
-                      className={`sound-play${isPlaying ? " on" : ""}`}
-                      aria-label={isPlaying ? `${sound.name} anhalten` : `${sound.name} abspielen`}
-                      onClick={() => void togglePlay(sound)}
+                      className={`sound-play${current && snap.playing ? " on" : ""}`}
+                      aria-label={
+                        current && snap.playing ? `${sound.name} anhalten` : `${sound.name} abspielen`
+                      }
+                      onClick={() => toggleSound(sound)}
                     >
-                      {isPlaying ? "⏸" : "▶"}
+                      {current && snap.playing ? "⏸" : "▶"}
                     </button>
                     <button
                       type="button"
@@ -642,10 +437,9 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
                     >
                       <b>{sound.name}</b>
                       <small>
-                        {isPlaying
-                          ? `${formatClock(position)} / ${formatClock(sound.end)}`
+                        {current
+                          ? `${formatClock(snap.positionMs / 1000)} / ${formatClock(sound.end)}`
                           : `${formatClock(sound.start)} – ${formatClock(sound.end)}`}
-                        {sound.loop ? " · Wiederholen" : ""}
                       </small>
                     </button>
                     <span className="sound-go" aria-hidden="true">
@@ -691,15 +485,6 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
                         {formatClock(Math.max(0, sound.end - sound.start))}
                       </p>
 
-                      <label className="toggle-row">
-                        <span>Wiederholen (Loop)</span>
-                        <input
-                          type="checkbox"
-                          checked={sound.loop}
-                          onChange={(event) => patchSound(sound.id, { loop: event.target.checked })}
-                        />
-                      </label>
-
                       <div className="row-gap">
                         <button
                           type="button"
@@ -716,15 +501,30 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
                         >
                           Ganzen Clip nehmen
                         </button>
+                      </div>
+
+                      <div className="row-gap sound-save-row">
                         <button
                           type="button"
                           className="btn ghost"
                           disabled={saving === sound.id}
                           onClick={() => void saveToPhone(sound)}
                         >
-                          {saving === sound.id ? "Wird gespeichert …" : "⬇ Herunterladen"}
+                          {saving === sound.id ? "Wird gespeichert …" : "⬇ Als Datei speichern"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          disabled={sharing === sound.id}
+                          onClick={() => void shareSound(sound)}
+                        >
+                          {sharing === sound.id ? "Wird geteilt …" : "Teilen"}
                         </button>
                       </div>
+                      <p className="tiny sound-share-help">
+                        Für SoundCloud: in der SoundCloud-App auf Hochladen tippen, die Datei aus Downloads wählen und
+                        „Privat“ einstellen.
+                      </p>
 
                       <DangerAction
                         label="Sound löschen"
@@ -741,6 +541,73 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         )}
       </section>
 
+      <section className="card sound-options" aria-label="Wiedergabe">
+        <span className="label">Wiedergabe</span>
+        <div className="sound-opt-row">
+          <span>Wiederholen</span>
+          <div className="sound-chip-row">
+            {(["off", "one", "all"] as RepeatMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`sound-chip${snap.repeat === mode ? " on" : ""}`}
+                aria-pressed={snap.repeat === mode}
+                onClick={() => void setRepeatOption(mode)}
+              >
+                {mode === "off" ? "Aus" : mode === "one" ? "Einer" : "Alle"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="sound-opt-row">
+          <span>Zufall (Shuffle)</span>
+          <button
+            type="button"
+            className={`sound-chip${snap.shuffle ? " on" : ""}`}
+            aria-pressed={snap.shuffle}
+            onClick={() => void setShuffleOption(!snap.shuffle)}
+          >
+            {snap.shuffle ? "An" : "Aus"}
+          </button>
+        </div>
+        <div className="sound-opt-row">
+          <span>Sleep-Timer</span>
+          <div className="sound-chip-row">
+            {[0, 15, 30, 60].map((minutes) => (
+              <button
+                key={minutes}
+                type="button"
+                className={`sound-chip${snap.sleepMinutes === minutes ? " on" : ""}`}
+                aria-pressed={snap.sleepMinutes === minutes}
+                onClick={() => setSleepOption(minutes)}
+              >
+                {minutes === 0 ? "Aus" : `${minutes} Min`}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="tiny">
+          {snap.sleepEndsAt > 0 && snap.sleepLeftMs > 0
+            ? `Sleep-Timer endet in ${Math.max(1, Math.ceil(snap.sleepLeftMs / 60000))} Min.`
+            : snap.sleepMinutes > 0
+              ? `Sleep-Timer: ${snap.sleepMinutes} Min beim nächsten Abspielen.`
+              : "Sleep-Timer ist aus."}
+        </p>
+        <label className="toggle-row">
+          <span>Im Hintergrund weiterspielen</span>
+          <input
+            type="checkbox"
+            checked={settings.soundsBackground !== false}
+            onChange={(event) => updateSettings({ soundsBackground: event.target.checked })}
+          />
+        </label>
+        <p className="tiny">
+          An: Ein Sound läuft weiter, wenn du die App verlässt oder der Bildschirm aus geht. In der Benachrichtigung
+          kannst du pausieren, weiterblättern oder mit „Stopp“ beenden. Aus: Der Sound stoppt, sobald die App in den
+          Hintergrund geht.
+        </p>
+      </section>
+
       <CollectionsCard sounds={sounds} playingLabel={queueLabel} onPlay={playCollection} />
 
       <section className="card quiet">
@@ -750,27 +617,25 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
         </p>
         <p className="tiny">
           Beim Hinzufügen wird Stille am Ende gleich abgeschnitten. Mit „Start“ und „Ende“ stellst du den Ausschnitt
-          ein. „Wiederholen“ spielt einen einzelnen Sound so lange, bis du auf Pause tippst. In einer Sammlung läuft
-          jeder Sound einmal, einer nach dem anderen.
+          ein. In der Wiedergabe wählst du Wiederholen (Einer oder Alle) und Zufall. Der Sleep-Timer stoppt den Sound
+          nach 15, 30 oder 60 Minuten.
         </p>
         <p className="tiny">
-          Teilst du ein Video oder einen TikTok-Link an die App, wird der Sound daraus auf dem Handy gespeichert. Bei einem
-          TikTok-Link nimmt die App die Version ohne TikTok-Zeichen und behält nur den Ton. Dafür geht der Link an den
-          Dienst tikwm.com. Danach geht der Sound auch ohne Internet.
+          Teilst du ein Video oder einen TikTok-Link an die App, wird der Sound daraus auf dem Handy gespeichert. Bei
+          einem TikTok-Link nimmt die App die Version ohne TikTok-Zeichen und behält nur den Ton. Dafür geht der Link an
+          den Dienst tikwm.com. Danach geht der Sound auch ohne Internet.
         </p>
         <p className="tiny">
-          Mit „Herunterladen“ kommt ein Sound als Datei in den Ordner „Download“ auf dem Handy. Dort kannst du ihn auch
-          in anderen Apps nutzen.
+          Mit „Als Datei speichern“ kommt ein Sound als Datei in den Ordner „Download“ auf dem Handy. Mit „Teilen“
+          öffnet sich das Teilen-Menü von Android. Danach steht dort „Gespeichert in Downloads“ mit einem
+          „Teilen“-Knopf.
         </p>
         <p className="tiny">
           Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.
         </p>
-        <p className="tiny">
-          In der Android-App läuft ein Sound weiter, wenn der Bildschirm aus ist oder du eine andere App öffnest. In der
-          Benachrichtigung kannst du pausieren, weiterblättern oder stoppen. Tippst du in der App auf „Zurück“, endet
-          der Sound.
-        </p>
       </section>
+
+      <SoundMiniPlayer />
     </div>
   );
 }

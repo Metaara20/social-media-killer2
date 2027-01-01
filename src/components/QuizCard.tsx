@@ -4,10 +4,14 @@ import type { ViItem } from "../data/vi";
 import {
   isNativePlatform,
   listenOnce,
+  markDifferences,
+  resolveSpeechAttempt,
   speak,
   speechAvailable,
   type HeardResult,
 } from "../lib/learnVoice";
+import { SpeakMic, type SpeakPhase } from "./SpeakMic";
+import { micPermission, openAppSettings, requestMicPermission, type MicPermissionState } from "../lib/guard";
 import { tapFeedback } from "../lib/haptics";
 
 /**
@@ -44,6 +48,22 @@ export function QuizCard({
   const [failed, setFailed] = useState(false);
   /** null while the microphone is being checked. */
   const [micOk, setMicOk] = useState<boolean | null>(null);
+  /** Microphone permission on the phone; null until loaded. */
+  const [micPerm, setMicPerm] = useState<MicPermissionState | null>(null);
+  /** Calm line shown just before Android's permission dialog. */
+  const [permissionLine, setPermissionLine] = useState("");
+  /** Real reason when the recognizer could not check the word. */
+  const [errorReason, setErrorReason] = useState("");
+  const [showHelp, setShowHelp] = useState(false);
+  /** A technical error happened: skipping is offered, no try was used. */
+  const [technicalFailed, setTechnicalFailed] = useState(false);
+  const [level, setLevel] = useState(0);
+  const [partial, setPartial] = useState("");
+  const [phase, setPhase] = useState<SpeakPhase>("idle");
+  /** Share of the 8 listening seconds left, for the countdown ring. */
+  const [remaining, setRemaining] = useState(1);
+  /** Bumped when the real listening starts, so the countdown starts then too. */
+  const [listenTick, setListenTick] = useState(0);
 
   useEffect(() => {
     setPicked(null);
@@ -53,11 +73,33 @@ export function QuizCard({
     setAudioHint("");
     setAttempts(0);
     setFailed(false);
+    setErrorReason("");
+    setShowHelp(false);
+    setTechnicalFailed(false);
+    setPermissionLine("");
+    setLevel(0);
+    setPartial("");
+    setPhase("idle");
+    setRemaining(1);
     if (question.kind === "listen" && isNativePlatform()) void speak(question.audio, rate);
   }, [question.itemId, question.kind, question.audio, rate]);
 
+  // The countdown ring around the microphone runs while listening (8 s).
+  useEffect(() => {
+    if (phase !== "listening") return;
+    const seconds = 8;
+    const started = performance.now();
+    setRemaining(1);
+    const id = window.setInterval(() => {
+      const elapsed = (performance.now() - started) / 1000;
+      setRemaining(Math.max(0, 1 - elapsed / seconds));
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [phase, listenTick]);
+
   // Ask once whether a recording could work at all, so a phone without a
-  // microphone gets a plain way on instead of a dead button.
+  // microphone gets a plain way on instead of a dead button. The permission
+  // itself is only requested on the first tap of the microphone button.
   useEffect(() => {
     if (question.kind !== "speak") return;
     let alive = true;
@@ -65,6 +107,11 @@ export function QuizCard({
     void speechAvailable().then((ok) => {
       if (alive) setMicOk(ok);
     });
+    if (isNativePlatform()) {
+      void micPermission().then((next) => {
+        if (alive) setMicPerm(next);
+      });
+    }
     return () => {
       alive = false;
     };
@@ -85,36 +132,80 @@ export function QuizCard({
   };
 
   const record = async () => {
-    if (listening || answered || micOk === false) return;
+    if (listening || answered || micOk === false || phase === "checking") return;
     setListening(true);
+    setPhase("listening");
     setAudioHint("");
+    setErrorReason("");
+    setPartial("");
+    setLevel(0);
+    setRemaining(1);
     tapFeedback();
-    const result = await listenOnce(item.vi);
-    setListening(false);
-    if (!result) {
-      // No permission, no recognizer, or silence. This still costs one try,
-      // so the card always ends — but the fallback below is one tap away.
-      const tries = attempts + 1;
-      setAttempts(tries);
-      setAudioHint("Nichts gehört. Sprich etwas lauter und näher am Mikrofon.");
-      if (tries >= 3) {
-        setFailed(true);
-        onAnswer(false);
+
+    if (isNativePlatform()) {
+      let perm = micPerm ?? (await micPermission());
+      if (!perm.granted) {
+        if (!perm.canAskAgain) {
+          setMicPerm(perm);
+          setListening(false);
+          setPhase("idle");
+          setErrorReason("Mikrofon ist in den Android-Einstellungen aus.");
+          setTechnicalFailed(true);
+          return;
+        }
+        // One calm line first, then Android's own dialog.
+        setPermissionLine(
+          "Für das Nachsprechen braucht die App das Mikrofon. Android fragt jetzt nach der Erlaubnis.",
+        );
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
+        perm = await requestMicPermission();
+        setMicPerm(perm);
+        setPermissionLine("");
+        if (!perm.granted) {
+          setListening(false);
+          setPhase("idle");
+          setErrorReason("Mikrofon-Berechtigung fehlt");
+          setTechnicalFailed(true);
+          return;
+        }
       }
+    }
+
+    // Start the countdown ring now, after any permission dialog is done.
+    setListenTick((value) => value + 1);
+    const result = await listenOnce(item.vi, 8, {
+      onLevel: (value) => setLevel(value),
+      onPartial: (text) => setPartial(text),
+    });
+    setListening(false);
+    setLevel(0);
+    if (result.error) {
+      // A technical error costs no try: show the real reason and a way on.
+      setPhase("idle");
+      setErrorReason(result.error);
+      setTechnicalFailed(true);
       return;
     }
+    const outcome = resolveSpeechAttempt(attempts, result);
+    // Short "Ausgewertet…" moment before the result shows.
+    setPhase("checking");
+    await new Promise((resolve) => window.setTimeout(resolve, 480));
     setHeard(result);
-    if (result.close) {
+    setAttempts(outcome.nextAttempts);
+    if (outcome.close) {
+      setPhase("right");
+      tapFeedback(10);
       onAnswer(true);
       return;
     }
     // A wrong try is not graded yet: the word comes back for another try.
-    const tries = attempts + 1;
-    setAttempts(tries);
     setAudioHint("Noch nicht ganz. Hör es dir an und versuch es noch einmal.");
-    if (tries >= 3) {
+    if (outcome.failed) {
+      setPhase("wrong");
       setFailed(true);
       onAnswer(false);
+    } else {
+      setPhase("fast");
     }
   };
 
@@ -142,7 +233,16 @@ export function QuizCard({
       {question.kind === "speak" ? (
         <>
           <p className="quiz-prompt">{question.prompt}</p>
-          <p className="quiz-target">{item.vi}</p>
+          <p className="quiz-target speak-target">
+            {phase === "fast" && heard?.heard && !heard.close
+              ? markDifferences(item.vi, heard.heard).map((part, index, list) => (
+                  <span key={`${part.text}-${index}`} className={part.diff ? "speak-diff" : undefined}>
+                    {part.text}
+                    {index < list.length - 1 ? " " : ""}
+                  </span>
+                ))
+              : item.vi}
+          </p>
           {item.say && <p className="quiz-hint">Ungefähr: {item.say}</p>}
           <div className="quiz-audio">
             <button className="audio-btn" onClick={() => void play(false)} aria-label="Vorsprechen">
@@ -152,6 +252,9 @@ export function QuizCard({
               langsam
             </button>
           </div>
+          {heard?.heard && phase !== "listening" && (
+            <p className="speak-heard tiny">Gehört: „{heard.heard}“</p>
+          )}
           {micOk === false ? (
             <>
               <p className="tiny">
@@ -164,33 +267,67 @@ export function QuizCard({
             </>
           ) : (
             <>
-              <button
-                className="btn primary"
-                onClick={() => void record()}
-                disabled={listening || answered || micOk === null}
-              >
-                {micOk === null
-                  ? "Mikrofon wird geprüft …"
-                  : listening
-                    ? "Hört zu …"
-                    : attempts > 0
-                      ? "🎙 Noch einmal"
-                      : "🎙 Nachsprechen"}
-              </button>
+              {permissionLine && <p className="tiny">{permissionLine}</p>}
+              <SpeakMic
+                phase={phase}
+                level={level}
+                remaining={remaining}
+                partial={partial}
+                disabled={listening || answered || micOk === null || phase === "checking"}
+                onTap={() => void record()}
+              />
               {!answered && attempts > 0 && (
                 <p className="tiny">Versuch {attempts} von 3. Noch einmal ist in Ordnung.</p>
               )}
-              {!answered && attempts > 0 && (
+              {!answered && (attempts > 0 || technicalFailed) && (
                 <button className="btn ghost" onClick={skip}>
-                  Ohne Mikrofon weiter
+                  {technicalFailed ? "Überspringen" : "Ohne Mikrofon weiter"}
+                </button>
+              )}
+              {errorReason && (
+                <div className="speak-error" role="alert">
+                  <p className="tiny neg">
+                    {errorReason}{" "}
+                    <button type="button" className="link-btn" onClick={() => setShowHelp((value) => !value)}>
+                      Hilfe
+                    </button>
+                  </p>
+                  {showHelp && (
+                    <div className="speak-help tiny">
+                      <p>1. Vietnamesisch bei der Spracheingabe einschalten:</p>
+                      <p>
+                        Einstellungen → System → Sprachen &amp; Eingabe → Bildschirmtastatur → Google Tastatur →
+                        Sprachen → Vietnamesisch hinzufügen. Bei Google Spracheingabe: Einstellungen → Apps → Google →
+                        Sprachen → Vietnamesisch herunterladen.
+                      </p>
+                      <p>
+                        2. Google als Standard für die Spracheingabe wählen: Einstellungen → Apps → Standard-Apps →
+                        Spracheingabe → Google.
+                      </p>
+                      <p>
+                        3. Mikrofon erlauben: Einstellungen → Apps → Social Media Killer → Berechtigungen → Mikrofon.
+                      </p>
+                      {(micPerm?.canAskAgain === false || /Mikrofon ist in den Android-Einstellungen aus/.test(errorReason)) && (
+                        <button type="button" className="btn ghost" onClick={() => void openAppSettings()}>
+                          Einstellungen öffnen
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {micPerm && !micPerm.granted && micPerm.canAskAgain === false && (
+                <button type="button" className="btn ghost" onClick={() => void openAppSettings()}>
+                  Mikrofon in den Einstellungen erlauben
                 </button>
               )}
             </>
           )}
+
           {skipped && (
             <p className="tiny">Ohne Aufnahme weiter. Die Aufgabe wird nicht benotet.</p>
           )}
-          {heard && (
+          {heard && heard.heard && (
             <p className="tiny">
               Erkannt: „{heard.heard}“ · {Math.round(heard.score * 100)} % · nur ein Anhaltspunkt, kein Urteil.
             </p>

@@ -393,6 +393,9 @@ public class GuardService extends Service {
         }
         PlanCredit.Result plan = PlanCredit.plan(id, paid, already, b, cap);
         int give = plan.minutes;
+        // Where the minutes go, with the guard's own rule: debt first, then
+        // free time. The rule itself stays in budgetRows/debtShares.
+        int debtBefore = debtPoolWithFreeCredit(store);
         SharedPreferences.Editor editor = store.edit()
                 .putString("planPaidDay", today)
                 .putInt("planCreditToday", already + give)
@@ -415,11 +418,56 @@ public class GuardService extends Service {
             // a broken cache stays as it is
         }
         editor.apply();
+        int debtPaid = Math.max(0, Math.min(give, debtBefore - debtPoolWithFreeCredit(store)));
         if (give > 0) recordAlternative(store, "plan", give);
         overlayDirty = true;
         refresh(context);
         result.put("ok", true);
         result.put("minutes", give);
+        result.put("debtMinutes", debtPaid);
+        result.put("accountMinutes", Math.max(0, give - debtPaid));
+        result.put("paidToday", already + give);
+        result.put("cap", cap);
+        return result;
+    }
+
+    /**
+     * Open debt with the same pool budgetRows uses: earned minutes, carry,
+     * borrows, free credit and yesterday's debt.
+     */
+    private static int debtPoolWithFreeCredit(SharedPreferences store) {
+        int pool = store.getInt("bonus", 0)
+                + store.getInt("carry", 0)
+                + store.getInt("borrowTotal", 0)
+                + store.getInt("freeCredit", 0)
+                - Math.max(0, store.getInt("debtCarry", 0));
+        return Math.max(0, -pool);
+    }
+
+    /** What the Daily Plan task credit has paid today, for the badges in the app. */
+    public static JSObject planCreditState(Context context) {
+        SharedPreferences store = prefs(context);
+        String today = dayKey();
+        int paid = 0;
+        JSArray ids = new JSArray();
+        if (today.equals(store.getString("planPaidDay", ""))) {
+            paid = Math.max(0, store.getInt("planCreditToday", 0));
+            try {
+                JSONArray array = new JSONArray(store.getString("planPaidIds", "[]"));
+                for (int index = 0; index < array.length(); index++) {
+                    String paidId = array.optString(index, "").trim();
+                    if (!paidId.isEmpty()) ids.put(paidId);
+                }
+            } catch (Exception ignored) {
+                // no ids this time
+            }
+        }
+        int cap = Math.max(0, Math.min(60, store.getInt("planMaxMinutes", PlanCredit.MAX_MINUTES_PER_DAY_DEFAULT)));
+        JSObject result = new JSObject();
+        result.put("day", today);
+        result.put("paid", paid);
+        result.put("cap", cap);
+        result.put("ids", ids);
         return result;
     }
 
@@ -756,6 +804,8 @@ public class GuardService extends Service {
             queued = 0;
         }
         result.put("learnQueued", queued);
+        // Last German speech recognition error, empty when none happened yet.
+        result.put("voiceError", VoiceListener.lastError());
         return result;
     }
 

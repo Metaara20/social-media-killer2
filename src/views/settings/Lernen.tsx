@@ -1,5 +1,6 @@
 import { DangerAction } from "../../components/Safety";
 import { Range } from "../../components/Range";
+import { MicTest } from "../../components/MicTest";
 import { resetLearnProgress, useApp } from "../../lib/store";
 import { Block, HourSelect, Row, Toggle, useSettingsCtx } from "./parts";
 
@@ -91,6 +92,13 @@ export function LernenSection() {
           <p className="tiny">
             Statt der fünf freien Wörter zeigt die Alternative bei „Langeweile“ drei fällige Vietnamesisch-Wörter. Die
             Gutschrift bleibt die bestehende Alternative ({settings.altBonus} Min).
+          </p>
+        </Row>
+        <Row id="learnMicTest">
+          <MicTest />
+          <p className="tiny">
+            Sag ein beliebiges vietnamesisches Wort. Hier siehst du, was die Spracherkennung hört, den Mikrofon-Pegel
+            und den genauen Fehlergrund.
           </p>
         </Row>
       </Block>

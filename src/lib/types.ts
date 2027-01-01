@@ -210,6 +210,8 @@ export interface Settings {
   planWay: boolean;
   /** Own minutes per Notion task id; a missing id uses planBonus. */
   planTaskMinutes: Record<string, number>;
+  /** Sounds keep playing in the background (foreground service). Default on. */
+  soundsBackground: boolean;
   /** Dark (default), light, or follow the phone. */
   theme: ThemePref;
   /** Home cards in their saved order (Heute, Serie, Kacheln, Party). */

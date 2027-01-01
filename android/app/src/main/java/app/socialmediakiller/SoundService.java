@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaPlayer;
 import android.media.session.MediaSession;
@@ -46,6 +48,8 @@ public class SoundService extends Service {
     static final String ACTION_NEXT = "app.socialmediakiller.sound.NEXT";
     static final String ACTION_PREV = "app.socialmediakiller.sound.PREV";
     static final String ACTION_STOP = "app.socialmediakiller.sound.STOP";
+    static final String ACTION_SEEK = "app.socialmediakiller.sound.SEEK";
+    static final String ACTION_REPEAT = "app.socialmediakiller.sound.REPEAT";
 
     private static final String CHANNEL = "sound";
     private static final int NOTIFICATION_ID = 4712;
@@ -71,10 +75,12 @@ public class SoundService extends Service {
     private static volatile String sTitle = "";
     private static volatile String sLabel = "";
     private static volatile boolean sLoop = false;
+    private static volatile String sRepeat = "off";
 
     private final List<Track> tracks = new ArrayList<>();
     private int index = 0;
     private boolean loop = false;
+    private String repeat = "off";
     private String label = "Sounds";
     private MediaPlayer player;
     private MediaSession session;
@@ -82,6 +88,11 @@ public class SoundService extends Service {
     private boolean finishing = false;
     private int startMs = 0;
     private int endMs = 0;
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private AudioManager.OnAudioFocusChangeListener focusListener;
+    private boolean pausedByFocus = false;
+    private boolean ducked = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private final Runnable tick = new Runnable() {
@@ -108,13 +119,25 @@ public class SoundService extends Service {
 
     /** Starts (or replaces) playback of the given tracks. */
     public static void play(Context context, String tracksJson, int startIndex, boolean loopOne, String queueLabel) {
+        play(context, tracksJson, startIndex, loopOne, queueLabel, loopOne ? "one" : "off");
+    }
+
+    /** Starts playback with repeat mode "off", "one" (one track) or "all". */
+    public static void play(Context context, String tracksJson, int startIndex, boolean loopOne,
+                            String queueLabel, String repeatMode) {
         Intent intent = new Intent(context, SoundService.class);
         intent.setAction(ACTION_PLAY);
         intent.putExtra("tracks", tracksJson == null ? "[]" : tracksJson);
         intent.putExtra("index", startIndex);
         intent.putExtra("loop", loopOne);
         intent.putExtra("label", queueLabel == null ? "Sounds" : queueLabel);
+        intent.putExtra("repeat", normalizeRepeat(repeatMode));
         start(context, intent);
+    }
+
+    static String normalizeRepeat(String value) {
+        if ("one".equals(value) || "all".equals(value)) return value;
+        return "off";
     }
 
     public static void pause(Context context) {
@@ -123,6 +146,28 @@ public class SoundService extends Service {
 
     public static void resume(Context context) {
         control(context, ACTION_RESUME);
+    }
+
+    public static void next(Context context) {
+        control(context, ACTION_NEXT);
+    }
+
+    public static void previous(Context context) {
+        control(context, ACTION_PREV);
+    }
+
+    public static void seek(Context context, int positionMs) {
+        Intent intent = new Intent(context, SoundService.class);
+        intent.setAction(ACTION_SEEK);
+        intent.putExtra("positionMs", Math.max(0, positionMs));
+        start(context, intent);
+    }
+
+    public static void setRepeat(Context context, String repeatMode) {
+        Intent intent = new Intent(context, SoundService.class);
+        intent.setAction(ACTION_REPEAT);
+        intent.putExtra("repeat", normalizeRepeat(repeatMode));
+        start(context, intent);
     }
 
     public static void stop(Context context) {
@@ -157,6 +202,7 @@ public class SoundService extends Service {
         result.put("title", sTitle == null ? "" : sTitle);
         result.put("label", sLabel == null ? "" : sLabel);
         result.put("loop", sLoop);
+        result.put("repeat", sRepeat == null ? "off" : sRepeat);
         return result;
     }
 
@@ -168,6 +214,49 @@ public class SoundService extends Service {
         instance = this;
         createChannel();
         createSession();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        focusListener = new AudioManager.OnAudioFocusChangeListener() {
+            @Override
+            public void onAudioFocusChange(int change) {
+                if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                    if (ducked) {
+                        ducked = false;
+                        MediaPlayer mp = player;
+                        if (mp != null) {
+                            try {
+                                mp.setVolume(1f, 1f);
+                            } catch (Exception ignored) {
+                                // player is gone
+                            }
+                        }
+                    }
+                    if (pausedByFocus) {
+                        pausedByFocus = false;
+                        resumePlayback();
+                    }
+                } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                    // A short alert: get quieter, keep playing.
+                    ducked = true;
+                    MediaPlayer mp = player;
+                    if (mp != null) {
+                        try {
+                            mp.setVolume(0.25f, 0.25f);
+                        } catch (Exception ignored) {
+                            // player is gone
+                        }
+                    }
+                } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                    // A call or another short interruption: pause and resume after.
+                    if (!paused && player != null) {
+                        pausedByFocus = true;
+                        pausePlayback(false);
+                    }
+                } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                    pausedByFocus = false;
+                    if (!paused && player != null) pausePlayback(true);
+                }
+            }
+        };
     }
 
     @Override
@@ -205,6 +294,13 @@ public class SoundService extends Service {
             skip(-1);
         } else if (ACTION_STOP.equals(action)) {
             stopEverything();
+        } else if (ACTION_SEEK.equals(action)) {
+            seekTo(intent == null ? 0 : intent.getIntExtra("positionMs", 0));
+        } else if (ACTION_REPEAT.equals(action)) {
+            repeat = normalizeRepeat(intent == null ? "" : intent.getStringExtra("repeat"));
+            sRepeat = repeat;
+            sLoop = "one".equals(repeat);
+            refreshNotification();
         }
         return START_NOT_STICKY;
     }
@@ -230,6 +326,8 @@ public class SoundService extends Service {
         sTitle = "";
         sLabel = "";
         sLoop = false;
+        sRepeat = "off";
+        abandonFocus();
         instance = null;
         super.onDestroy();
     }
@@ -241,6 +339,8 @@ public class SoundService extends Service {
         String json = intent.getStringExtra("tracks");
         int requested = intent.getIntExtra("index", 0);
         boolean loopOne = intent.getBooleanExtra("loop", false);
+        String repeatMode = normalizeRepeat(intent.getStringExtra("repeat"));
+        if ("off".equals(repeatMode) && loopOne) repeatMode = "one";
         String queueLabel = intent.getStringExtra("label");
         tracks.clear();
         try {
@@ -263,6 +363,7 @@ public class SoundService extends Service {
         if (tracks.isEmpty()) return false;
         index = Math.min(Math.max(0, requested), tracks.size() - 1);
         loop = loopOne;
+        repeat = repeatMode;
         label = queueLabel == null || queueLabel.isEmpty() ? "Sounds" : queueLabel;
         paused = false;
         return playTrack(index);
@@ -321,6 +422,14 @@ public class SoundService extends Service {
             player = mp;
             index = nextIndex;
             paused = false;
+            pausedByFocus = false;
+            ducked = false;
+            requestFocus();
+            try {
+                mp.setVolume(1f, 1f);
+            } catch (Exception ignored) {
+                // volume stays at default
+            }
             mp.start();
             sActive = true;
             sPaused = false;
@@ -328,7 +437,8 @@ public class SoundService extends Service {
             sPositionMs = startMs;
             sTitle = track.name;
             sLabel = label;
-            sLoop = loop && tracks.size() == 1;
+            sLoop = "one".equals(repeat);
+            sRepeat = repeat;
             updateSession(track);
             handler.removeCallbacks(tick);
             handler.postDelayed(tick, TICK_MS);
@@ -344,7 +454,7 @@ public class SoundService extends Service {
         if (finishing) return;
         MediaPlayer mp = player;
         if (mp == null) return;
-        if (tracks.size() == 1 && loop) {
+        if ("one".equals(repeat)) {
             try {
                 mp.seekTo(startMs);
                 mp.start();
@@ -357,12 +467,21 @@ public class SoundService extends Service {
         int next = index + 1;
         if (next < tracks.size()) {
             if (!playTrack(next)) stopEverything();
-        } else {
-            stopEverything();
+            return;
         }
+        if ("all".equals(repeat) && !tracks.isEmpty()) {
+            if (!playTrack(0)) stopEverything();
+            return;
+        }
+        stopEverything();
     }
 
     private void pausePlayback() {
+        pausePlayback(true);
+    }
+
+    /** Pauses playback. A pause caused by audio focus keeps focus handling. */
+    private void pausePlayback(boolean giveUpFocus) {
         MediaPlayer mp = player;
         if (mp == null || paused) return;
         try {
@@ -372,38 +491,116 @@ public class SoundService extends Service {
         }
         paused = true;
         sPaused = true;
-        updateSession(tracks.get(Math.min(index, tracks.size() - 1)));
+        if (giveUpFocus) abandonFocus();
+        if (!tracks.isEmpty()) updateSession(tracks.get(Math.min(index, tracks.size() - 1)));
+        refreshNotification();
     }
 
     private void resumePlayback() {
         MediaPlayer mp = player;
         if (mp == null || !paused) return;
+        requestFocus();
         try {
+            mp.setVolume(1f, 1f);
             mp.start();
         } catch (Exception ignored) {
             stopEverything();
             return;
         }
         paused = false;
+        pausedByFocus = false;
+        ducked = false;
         sPaused = false;
-        updateSession(tracks.get(Math.min(index, tracks.size() - 1)));
+        if (!tracks.isEmpty()) updateSession(tracks.get(Math.min(index, tracks.size() - 1)));
+        refreshNotification();
     }
 
     private void skip(int delta) {
         if (tracks.isEmpty()) return;
         int target = index + delta;
-        if (target < 0) return;
+        if (target < 0) {
+            if ("all".equals(repeat)) target = tracks.size() - 1;
+            else return;
+        }
         if (target >= tracks.size()) {
-            stopEverything();
-            return;
+            if ("all".equals(repeat)) target = 0;
+            else {
+                stopEverything();
+                return;
+            }
         }
         playTrack(target);
+    }
+
+    /** Moves inside the running track, kept between its trim start and end. */
+    private void seekTo(int ms) {
+        MediaPlayer mp = player;
+        if (mp == null || tracks.isEmpty()) return;
+        int min = Math.max(0, startMs);
+        int max = endMs > startMs ? endMs : Math.max(min, mp.getDuration());
+        int target = Math.min(Math.max(min, ms), Math.max(min, max));
+        try {
+            mp.seekTo(target);
+            sPositionMs = target;
+        } catch (Exception ignored) {
+            // the player was released
+        }
+    }
+
+    private boolean requestFocus() {
+        if (audioManager == null) return true;
+        try {
+            int result;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .setOnAudioFocusChangeListener(focusListener, handler)
+                        .setWillPauseWhenDucked(false)
+                        .build();
+                focusRequest = request;
+                result = audioManager.requestAudioFocus(request);
+            } else {
+                result = audioManager.requestAudioFocus(
+                        focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+            return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private void abandonFocus() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest);
+            } else {
+                audioManager.abandonAudioFocus(focusListener);
+            }
+        } catch (Exception ignored) {
+            // audio focus is a bonus
+        }
+    }
+
+    private void refreshNotification() {
+        if (player == null || tracks.isEmpty()) return;
+        try {
+            startForegroundCompat(buildNotification(tracks.get(Math.min(index, tracks.size() - 1))));
+        } catch (Exception ignored) {
+            // the notification stays as it was
+        }
     }
 
     private void stopEverything() {
         finishing = true;
         handler.removeCallbacksAndMessages(null);
         releasePlayer();
+        abandonFocus();
+        pausedByFocus = false;
+        ducked = false;
         sActive = false;
         sPaused = false;
         sIndex = -1;
@@ -411,6 +608,7 @@ public class SoundService extends Service {
         sTitle = "";
         sLabel = "";
         sLoop = false;
+        sRepeat = "off";
         if (session != null) {
             try {
                 session.setActive(false);

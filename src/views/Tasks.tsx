@@ -11,10 +11,12 @@ import {
   type PlanCache,
   type PlanItem,
 } from "../lib/dailyPlan";
-import { creditPlanTaskInGuard, isNativeApp, refreshGuard, syncPlanToGuard } from "../lib/guard";
+import { syncPlanToGuard } from "../lib/guard";
 import { notionToken } from "../lib/notionHttp";
-import { creditPlanTaskToday } from "../lib/planCredit";
-import { creditEarned, useApp } from "../lib/store";
+import { PLAN_CREDIT_EVENT, creditNote, taskCreditBadge } from "../lib/planCredit";
+import { creditPlanTaskAnywhere } from "../lib/planCreditRun";
+import { useApp } from "../lib/store";
+import { usePlanCreditState } from "../lib/usePlanCredit";
 
 /** How long a ticked task stays visible, struck through, before it leaves the list. */
 const TICK_ANIM_MS = 700;
@@ -35,6 +37,9 @@ export function TasksView({ onBack }: { onBack: () => void }) {
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
   const [credit, setCredit] = useState("");
   const [error, setError] = useState("");
+  /** Notion confirmed the tick, but the credit call failed: retry only the credit. */
+  const [pendingCredits, setPendingCredits] = useState<{ id: string; text: string; bonus: number }[]>([]);
+  const { state: creditState, setState: setCreditState } = usePlanCreditState();
   const creditTimer = useRef(0);
 
   useEffect(() => {
@@ -85,6 +90,27 @@ export function TasksView({ onBack }: { onBack: () => void }) {
     setBusy(false);
   };
 
+  const creditTask = async (entry: { id: string; text: string; bonus: number }) => {
+    const wasPaid = creditState.ids.includes(entry.id);
+    const { result, state: next } = await creditPlanTaskAnywhere(entry.id, entry.bonus, settings.planMaxMinutes);
+    setCreditState(next);
+    if (!result.ok) {
+      setPendingCredits((list) => (list.some((item) => item.id === entry.id) ? list : [...list, entry]));
+      return;
+    }
+    setPendingCredits((list) => list.filter((item) => item.id !== entry.id));
+    window.dispatchEvent(new Event(PLAN_CREDIT_EVENT));
+    const note =
+      result.minutes > 0
+        ? creditNote(entry.text, result.minutes, result.debtMinutes, result.accountMinutes)
+        : wasPaid
+          ? `„${entry.text}“ erledigt · war schon bezahlt.`
+          : `„${entry.text}“ erledigt · Tageslimit für Aufgaben erreicht.`;
+    setCredit(note);
+    window.clearTimeout(creditTimer.current);
+    creditTimer.current = window.setTimeout(() => setCredit(""), 5000);
+  };
+
   const tick = async (item: PlanItem) => {
     if (tickBusy) return;
     setTickBusy(item.id);
@@ -92,14 +118,6 @@ export function TasksView({ onBack }: { onBack: () => void }) {
     const result = await tickPlanItem(notionToken(), item);
     if (result.ok) {
       const bonus = taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus);
-      let minutes = 0;
-      if (isNativeApp()) {
-        minutes = await creditPlanTaskInGuard(item.id, bonus);
-        await refreshGuard();
-      } else {
-        minutes = creditPlanTaskToday(item.id, bonus, settings.planMaxMinutes);
-        if (minutes > 0) creditEarned(minutes);
-      }
       setCache(markPlanItemChecked(item.id));
       setTicked((previous) => ({ ...previous, [item.id]: true }));
       window.setTimeout(() => {
@@ -109,13 +127,7 @@ export function TasksView({ onBack }: { onBack: () => void }) {
           return next;
         });
       }, TICK_ANIM_MS);
-      setCredit(
-        minutes > 0
-          ? `„${item.text}“ erledigt · +${minutes} Min für dein Konto.`
-          : `„${item.text}“ erledigt · Tageslimit für Aufgaben erreicht.`,
-      );
-      window.clearTimeout(creditTimer.current);
-      creditTimer.current = window.setTimeout(() => setCredit(""), 5000);
+      await creditTask({ id: item.id, text: item.text, bonus });
       void syncPlanToGuard(settings);
     } else {
       setError(result.error ?? "Notion hat das Abhaken nicht bestätigt.");
@@ -144,6 +156,9 @@ export function TasksView({ onBack }: { onBack: () => void }) {
         {!source && (
           <p className="note">Kein Daily Plan eingetragen. Öffne Einstellungen → Notion → Daily Plan und füge den Link ein.</p>
         )}
+        <p className="tiny plan-credit-line">
+          Heute bezahlt: {creditState.paid} / {settings.planMaxMinutes} Min
+        </p>
         {cache && (
           <p className="tiny">
             {open.length} offen
@@ -151,6 +166,14 @@ export function TasksView({ onBack }: { onBack: () => void }) {
           </p>
         )}
         {credit && <p className="tiny home-credit-note">{credit}</p>}
+        {pendingCredits.map((entry) => (
+          <p key={entry.id} className="tiny neg plan-credit-error">
+            Abgehakt, Gutschrift fehlgeschlagen –{" "}
+            <button type="button" className="link-btn plan-retry" onClick={() => void creditTask(entry)}>
+              erneut versuchen
+            </button>
+          </p>
+        ))}
         {error && <p className="tiny neg">{error}</p>}
 
         {source && cache && open.length === 0 && !busy && <p className="tiny">Heute erledigt.</p>}
@@ -176,6 +199,12 @@ export function TasksView({ onBack }: { onBack: () => void }) {
                   </li>
                 );
               }
+              const badge = taskCreditBadge(
+                item.id,
+                taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus),
+                creditState,
+                settings.planMaxMinutes,
+              );
               return (
                 <li key={item.id} className={`plan-todo${item.checked ? " done" : ""}`}>
                   <label>
@@ -186,9 +215,7 @@ export function TasksView({ onBack }: { onBack: () => void }) {
                       onChange={() => void tick(item)}
                     />{" "}
                     <span>{item.text}</span>
-                    <b className="plan-min-tag">
-                      {taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus)} Min
-                    </b>
+                    <b className={`plan-min-tag badge-${badge.kind}`}>{badge.label}</b>
                   </label>
                 </li>
               );
