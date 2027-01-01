@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { KNOWN_APPS, type GuardApp } from "./apps";
 import type { MailFilter, Settings } from "./types";
 import { notionToken } from "./notionHttp";
-import { planTasksForGuard } from "./dailyPlan";
+import { planTasksForGuard, readPlanCache } from "./dailyPlan";
 
 export interface GuardStatus {
   native: boolean;
@@ -519,12 +519,12 @@ export async function configureGuard(
  * after Notion confirmed the tick.
  */
 export async function syncPlanToGuard(
-  settings: Pick<Settings, "planBonus" | "planMaxMinutes" | "planWay">,
+  settings: Pick<Settings, "planBonus" | "planMaxMinutes" | "planWay" | "planTaskMinutes">,
 ): Promise<void> {
   if (!isNativeApp()) return;
   await Guard.planConfig({
     token: notionToken(),
-    tasks: JSON.stringify(planTasksForGuard()),
+    tasks: JSON.stringify(planTasksForGuard(readPlanCache(), settings.planTaskMinutes)),
     bonus: Math.max(0, Math.min(15, Math.round(settings.planBonus))),
     maxMinutes: Math.max(0, Math.min(60, Math.round(settings.planMaxMinutes))),
     way: settings.planWay !== false,

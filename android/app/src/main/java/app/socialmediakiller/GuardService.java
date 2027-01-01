@@ -2978,9 +2978,11 @@ public class GuardService extends Service {
         final String recordDb;
         final String relationProp;
         final String dateProp;
+        /** Own minutes for this task; -1 means the global planBonus setting. */
+        final int bonus;
 
         PlanTask(String id, String text, String mode, String doneProp, String doneType,
-                 String recordDb, String relationProp, String dateProp) {
+                 String recordDb, String relationProp, String dateProp, int bonus) {
             this.id = id;
             this.text = text;
             this.mode = mode;
@@ -2989,6 +2991,7 @@ public class GuardService extends Service {
             this.recordDb = recordDb;
             this.relationProp = relationProp;
             this.dateProp = dateProp;
+            this.bonus = Math.max(-1, Math.min(30, bonus));
         }
     }
 
@@ -3011,12 +3014,19 @@ public class GuardService extends Service {
                         "status".equals(item.optString("doneType", "checkbox")) ? "status" : "checkbox",
                         item.optString("recordDb", ""),
                         item.optString("relationProp", ""),
-                        item.optString("dateProp", "")));
+                        item.optString("dateProp", ""),
+                        item.has("bonus") ? item.optInt("bonus", -1) : -1));
             }
         } catch (Exception ignored) {
             // a broken cache means no tasks, never a crash
         }
         return tasks;
+    }
+
+    /** Minutes one task pays: its own value, else the global setting. */
+    private int planTaskBonus(PlanTask task) {
+        if (task != null && task.bonus >= 0) return Math.max(0, Math.min(30, task.bonus));
+        return Math.max(0, Math.min(15, prefs.getInt("planBonus", PlanCredit.BONUS_DEFAULT)));
     }
 
     private String planTasksJsonWithout(String doneId) {
@@ -3032,7 +3042,8 @@ public class GuardService extends Service {
                         .put("doneType", task.doneType)
                         .put("recordDb", task.recordDb)
                         .put("relationProp", task.relationProp)
-                        .put("dateProp", task.dateProp));
+                        .put("dateProp", task.dateProp)
+                        .put("bonus", task.bonus));
             } catch (Exception ignored) {
                 // skip one unreadable task
             }
@@ -3103,7 +3114,8 @@ public class GuardService extends Service {
         int shown = 0;
         for (final PlanTask task : open) {
             if (shown >= 8) break;
-            String label = task.text.length() > 52 ? task.text.substring(0, 51) + "…" : task.text;
+            String name = task.text.length() > 44 ? task.text.substring(0, 43) + "…" : task.text;
+            String label = name + " · " + planTaskBonus(task) + " Min";
             Button item = outlineButton(label, Color.parseColor("#F2F2F5"));
             item.setTextSize(14);
             item.setAllCaps(false);
@@ -3148,7 +3160,7 @@ public class GuardService extends Service {
                             "Zurück", () -> showPlanTasksOverlay(group));
                     return;
                 }
-                int bonus = Math.max(0, Math.min(15, prefs.getInt("planBonus", PlanCredit.BONUS_DEFAULT)));
+                int bonus = planTaskBonus(task);
                 int cap = Math.max(0, Math.min(60, prefs.getInt("planMaxMinutes", PlanCredit.MAX_MINUTES_PER_DAY_DEFAULT)));
                 String today = dayKey();
                 int already = 0;

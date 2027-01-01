@@ -23,6 +23,7 @@ import {
   planCacheFresh,
   planTasksForGuard,
   readPlanCache,
+  taskBonusMinutes,
   refreshDailyPlan,
   taskQueryBody,
   tickPlanItem,
@@ -273,6 +274,25 @@ describe("Daily Plan habit tracker", () => {
     // Without the record columns the guard cannot add the record page.
     writePlanCache(cacheWith([{ ...habit, habit: { formula: "Done?", recordDb: "rec-db-id", trackerDb: "tracker-db" } }]));
     expect(planTasksForGuard()).toEqual([]);
+  });
+
+  test("a task with its own minutes carries them to the guard", () => {
+    writePlanCache(cacheWith([todo("b1", "Mathe üben"), todo("b2", "Aufräumen")]));
+    const tasks = planTasksForGuard(readPlanCache(), { b1: 12, b2: 99 });
+    expect(tasks).toContainEqual({
+      id: "b1",
+      text: "Mathe üben",
+      mode: "block",
+      doneProp: "",
+      doneType: "checkbox",
+      bonus: 12,
+    });
+    // A wild value is clamped; a task without its own value has no bonus field.
+    expect(tasks.find((task) => task.id === "b2")?.bonus).toBe(30);
+    expect(planTasksForGuard(readPlanCache())[0]).not.toHaveProperty("bonus");
+    expect(taskBonusMinutes("b1", { b1: 12 }, 3)).toBe(12);
+    expect(taskBonusMinutes("b2", { b1: 12 }, 3)).toBe(3);
+    expect(taskBonusMinutes("b1", {}, 3)).toBe(3);
   });
 
   test("ticking a habit adds a record page with today's date", async () => {

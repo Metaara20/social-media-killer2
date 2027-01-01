@@ -208,6 +208,8 @@ export interface Settings {
   planMaxMinutes: number;
   /** Offer "Aufgabe aus Notion erledigen" under "Zeit zurückholen". */
   planWay: boolean;
+  /** Own minutes per Notion task id; a missing id uses planBonus. */
+  planTaskMinutes: Record<string, number>;
 }
 
 /** One Vietnamese item in the Leitner system. */

@@ -6,6 +6,7 @@ import {
   planCacheFresh,
   readPlanCache,
   refreshDailyPlan,
+  taskBonusMinutes,
   tickPlanItem,
   type PlanCache,
   type PlanItem,
@@ -132,10 +133,13 @@ export function TasksView({ onBack }: { onBack: () => void }) {
                       disabled={item.checked || tickBusy === item.id}
                       onChange={() => void tick(item)}
                     />{" "}
-                    <span>{item.text}</span>
-                  </label>
-                </li>
-              );
+                  <span>{item.text}</span>
+                  <b className="plan-min-tag">
+                    {taskBonusMinutes(item.id, settings.planTaskMinutes, settings.planBonus)} Min
+                  </b>
+                </label>
+              </li>
+            );
             })}
           </ul>
         )}

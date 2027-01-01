@@ -749,13 +749,36 @@ export interface GuardPlanTask {
   recordDb?: string;
   relationProp?: string;
   dateProp?: string;
+  /** Own minutes for this task; missing means the global planBonus applies. */
+  bonus?: number;
 }
 
-export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): GuardPlanTask[] {
+/** Own minutes for one task: its value when set, else the global one. */
+export function taskBonusMinutes(
+  id: string,
+  perTask: Record<string, number> | undefined,
+  fallback: number,
+): number {
+  const own = perTask && typeof perTask === "object" ? perTask[id] : undefined;
+  const value = typeof own === "number" && Number.isFinite(own) ? own : fallback;
+  return Math.max(0, Math.min(30, Math.round(value)));
+}
+
+function ownTaskMinutes(id: string, perTask: Record<string, number> | undefined): number | undefined {
+  const own = perTask && typeof perTask === "object" ? perTask[id] : undefined;
+  if (typeof own !== "number" || !Number.isFinite(own)) return undefined;
+  return Math.max(0, Math.min(30, Math.round(own)));
+}
+
+export function planTasksForGuard(
+  cache: PlanCache | null = readPlanCache(),
+  perTask: Record<string, number> = {},
+): GuardPlanTask[] {
   if (!cache) return [];
   const tasks: GuardPlanTask[] = [];
   for (const item of openPlanItems(cache.items)) {
     if (tasks.length >= 20) break;
+    const bonus = ownTaskMinutes(item.id, perTask);
     if (item.habit) {
       // Without the record columns the guard cannot add the record page.
       if (!item.habit.relationProp || !item.habit.dateProp) continue;
@@ -768,6 +791,7 @@ export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): Gu
         recordDb: item.habit.recordDb,
         relationProp: item.habit.relationProp,
         dateProp: item.habit.dateProp,
+        ...(bonus !== undefined ? { bonus } : {}),
       });
       continue;
     }
@@ -777,6 +801,7 @@ export function planTasksForGuard(cache: PlanCache | null = readPlanCache()): Gu
       mode: item.kind === "task" ? "page" : "block",
       doneProp: item.doneProp ?? "",
       doneType: item.doneType ?? "checkbox",
+      ...(bonus !== undefined ? { bonus } : {}),
     });
   }
   return tasks;

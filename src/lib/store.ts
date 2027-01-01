@@ -94,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
   planBonus: 3,
   planMaxMinutes: 15,
   planWay: true,
+  planTaskMinutes: {},
   groups: [
     {
       id: "social",
@@ -141,6 +142,7 @@ function defaultState(): AppState {
       perRep: { ...DEFAULT_SETTINGS.perRep },
       vocab: [...DEFAULT_SETTINGS.vocab],
       gateWays: { ...DEFAULT_SETTINGS.gateWays },
+      planTaskMinutes: { ...DEFAULT_SETTINGS.planTaskMinutes },
       manualPresets: DEFAULT_SETTINGS.manualPresets.map((preset) => ({ ...preset })),
       groups: DEFAULT_SETTINGS.groups.map((group) => ({ ...group, packages: [...group.packages] })),
     },
@@ -158,6 +160,17 @@ const clampNum = (value: unknown, fallback: number, min: number, max: number): n
   typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
 
 const PAUSE_TYPES: OpenPauseType[] = ["off", "breath", "mirror", "task"];
+
+/** Own minutes per Notion task: ids stay, values are whole minutes 0–30. */
+function loadTaskMinutes(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!id || typeof value !== "number" || !Number.isFinite(value)) continue;
+    out[id] = Math.max(0, Math.min(30, Math.round(value)));
+  }
+  return out;
+}
 
 /** Saved groups are trusted only as far as they make sense. */
 function loadGroups(raw: unknown, fallback: AppGroup[]): AppGroup[] {
@@ -394,6 +407,7 @@ export function parseState(raw: string | null): AppState {
         planBonus: clampNum((settings as { planBonus?: unknown }).planBonus, 3, 0, 15),
         planMaxMinutes: clampNum((settings as { planMaxMinutes?: unknown }).planMaxMinutes, 15, 0, 60),
         planWay: (settings as { planWay?: unknown }).planWay !== false,
+        planTaskMinutes: loadTaskMinutes((settings as { planTaskMinutes?: unknown }).planTaskMinutes),
         perRep: {
           pushup: clampNum(settings.perRep?.pushup, base.settings.perRep.pushup, 1, 30),
           squat: clampNum(settings.perRep?.squat, base.settings.perRep.squat, 1, 30),
@@ -680,6 +694,7 @@ export interface SettingsPatch {
   planBonus?: number;
   planMaxMinutes?: number;
   planWay?: boolean;
+  planTaskMinutes?: Record<string, number>;
   jokerEnabled?: boolean;
   perRep?: Partial<Record<ActivityId, number>>;
   groups?: AppGroup[];

@@ -1748,6 +1748,56 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   suffix="Min"
                   onChange={(planMaxMinutes) => updateSettings({ planMaxMinutes })}
                 />
+                {(() => {
+                  const openTasks = openPlanItems(readPlanCache()?.items ?? []);
+                  if (openTasks.length === 0) return null;
+                  return (
+                    <>
+                      <span className="label">Zeit pro Aufgabe</span>
+                      <p className="tiny">
+                        Jede Aufgabe kann ihre eigene Zeit geben. Ohne eigene Einstellung gilt „Minuten pro bestätigter
+                        Aufgabe“ oben.
+                      </p>
+                      <div className="plan-min-list">
+                        {openTasks.slice(0, 20).map((item) => {
+                          const own = settings.planTaskMinutes?.[item.id];
+                          const value = own ?? settings.planBonus;
+                          const set = (next: number) =>
+                            updateSettings({
+                              planTaskMinutes: {
+                                ...(settings.planTaskMinutes ?? {}),
+                                [item.id]: Math.max(0, Math.min(30, next)),
+                              },
+                            });
+                          return (
+                            <div className="plan-min-row" key={item.id}>
+                              <span className="plan-min-name">{item.text}</span>
+                              <span className="plan-min-step">
+                                <button
+                                  className="plan-min-btn"
+                                  aria-label="Eine Minute weniger"
+                                  disabled={value <= 0}
+                                  onClick={() => set(value - 1)}
+                                >
+                                  −
+                                </button>
+                                <b>{value} Min</b>
+                                <button
+                                  className="plan-min-btn"
+                                  aria-label="Eine Minute mehr"
+                                  disabled={value >= 30}
+                                  onClick={() => set(value + 1)}
+                                >
+                                  +
+                                </button>
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })()}
                 <p className="tiny">
                   Jede Aufgabe zahlt nur einmal am Tag. Gutschrift gibt es nur, wenn Notion das Abhaken bestätigt.
                   Offline ist der Knopf grau mit kurzem Grund.

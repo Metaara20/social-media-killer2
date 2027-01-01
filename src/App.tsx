@@ -228,7 +228,13 @@ export default function App() {
   // Bonus, daily cap and the on/off switch reach the guard without a refresh.
   useEffect(() => {
     void syncPlanToGuard(state.settings);
-  }, [state.settings.planBonus, state.settings.planMaxMinutes, state.settings.planWay, state.settings.notionPlan]);
+  }, [
+    state.settings.planBonus,
+    state.settings.planMaxMinutes,
+    state.settings.planWay,
+    state.settings.planTaskMinutes,
+    state.settings.notionPlan,
+  ]);
 
   // A tap on the study reminder lands on the learning view.
   useEffect(() => {
