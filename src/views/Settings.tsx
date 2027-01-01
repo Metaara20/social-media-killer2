@@ -1478,6 +1478,9 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
               <section className="card">
                 <span className="label">App installieren / aktualisieren</span>
                 <p className="note">Die APK liegt direkt auf der Seite — kein Release, keine Quellcode-Datei.</p>
+                <p className="tiny">
+                  App-Stand: {typeof __APP_BUILD__ === "string" ? new Date(__APP_BUILD__).toLocaleString("de-DE") : "unbekannt"}
+                </p>
                 <a className="btn primary download-apk" href={apkUrl} download="social-media-killer.apk">
                   ⬇ APK herunterladen
                 </a>

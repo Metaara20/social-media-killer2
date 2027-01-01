@@ -5,6 +5,8 @@ import react from "@vitejs/plugin-react";
 // (https://user.github.io/social-media-killer/) without extra config.
 export default defineConfig({
   base: "./",
+  // The build time is shown in Settings so one can check which APK is installed.
+  define: { __APP_BUILD__: JSON.stringify(new Date().toISOString()) },
   plugins: [react()],
   build: {
     target: "es2020",

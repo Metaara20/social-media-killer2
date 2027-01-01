@@ -647,7 +647,8 @@ export async function refreshDailyPlan(options: PlanRefreshOptions = {}): Promis
     let diag = "";
     if (mode === "database") {
       items = await fetchDatabaseTasks(parsed.id, wanted, request);
-      diag = `${await databaseDiag(parsed.id, request)} · ${items.length} Zeilen`;
+      const habitNote = items.some((item) => item.habit) ? " · Gewohnheits-Tracker (Done? Formel)" : "";
+      diag = `${await databaseDiag(parsed.id, request)} · ${items.length} Zeilen${habitNote}`;
     } else {
       const blocks = await fetchBlockChildren(parsed.id, request);
       items = parseBlocks(blocks);
