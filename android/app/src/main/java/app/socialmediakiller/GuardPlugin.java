@@ -562,6 +562,15 @@ public class GuardPlugin extends Plugin {
         call.resolve(SharedMedia.downloadTikTokSound(getContext(), text));
     }
 
+    /** Saves a sound as a file in the phone's Download folder. */
+    @PluginMethod
+    public void saveSound(PluginCall call) {
+        String name = call.getString("name", "Sound.mp3");
+        String type = call.getString("type", "");
+        String data = call.getString("data", "");
+        call.resolve(SoundFile.save(getContext(), name, type, data));
+    }
+
 
     /** "15 Min borgen" from the app itself, with the same debt limit as the lock screen. */
     @PluginMethod

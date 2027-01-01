@@ -12,7 +12,9 @@ import {
   moveItem,
   round10,
   sharedName,
+  soundFileName,
   soundName,
+  soundType,
   tiktokLink,
 } from "../src/lib/sounds";
 
@@ -144,6 +146,31 @@ describe("sharedName", () => {
 
   test("cuts the link out of the caption", () => {
     expect(sharedName("Schau mal https://vm.tiktok.com/ZM123/ #fyp", "original sound")).toBe("Schau mal #fyp");
+  });
+});
+
+describe("soundFileName", () => {
+  test("adds the extension that fits the type", () => {
+    expect(soundFileName("Regen", "audio/mpeg")).toBe("Regen.mp3");
+    expect(soundFileName("Clip", "video/mp4")).toBe("Clip.mp4");
+    expect(soundFileName("Ton", "audio/mp4")).toBe("Ton.m4a");
+  });
+
+  test("keeps a safe name and never leaves out the extension", () => {
+    expect(soundFileName("Mein:Lied?", "audio/wav")).toBe("Mein Lied.wav");
+    expect(soundFileName("   ", "audio/ogg")).toBe("Sound.ogg");
+    expect(soundFileName("Regen.mp3", "audio/mpeg")).toBe("Regen.mp3");
+    expect(soundFileName("x".repeat(80), "audio/mpeg").length).toBeLessThanOrEqual(64);
+    expect(soundFileName("Test", "")).toBe("Test.mp3");
+  });
+});
+
+describe("soundType", () => {
+  test("uses the file type and falls back to the file name", () => {
+    expect(soundType("audio/mpeg", "ton")).toBe("audio/mpeg");
+    expect(soundType("", "video.mp4")).toBe("video/mp4");
+    expect(soundType("application/octet-stream", "lied.m4a")).toBe("audio/mp4");
+    expect(soundType("application/octet-stream", "geteilt")).toBe("application/octet-stream");
   });
 });
 

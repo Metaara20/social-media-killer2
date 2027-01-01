@@ -226,6 +226,7 @@ interface GuardApi {
   takeOpenTab(): Promise<{ tab: string }>;
   takeSharedMedia(): Promise<SharedMedia>;
   downloadTikTokSound(options: { text: string }): Promise<SharedMedia>;
+  saveSound(options: { name: string; type: string; data: string }): Promise<SavedSound>;
   openLastBlocked(): Promise<void>;
   refresh(): Promise<void>;
   resetAccount(): Promise<void>;
@@ -780,6 +781,50 @@ export async function downloadTikTokSound(text: string): Promise<SharedMedia> {
     return result && typeof result === "object" ? result : { kind: "error" };
   } catch {
     return { kind: "error", message: "Der TikTok-Sound ließ sich nicht laden." };
+  }
+}
+
+/** Where a sound landed after it was saved as a file. */
+export interface SavedSound {
+  ok?: boolean;
+  /** The place on the phone, e.g. "Download/Social Media Killer/Regen.mp3". */
+  path?: string;
+  message?: string;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      const comma = text.indexOf(",");
+      if (comma < 0) reject(new Error("read"));
+      else resolve(text.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error("read"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Saves a sound as a file: in the phone's Download folder, or as a browser download. */
+export async function saveSoundToPhone(name: string, type: string, blob: Blob): Promise<SavedSound> {
+  if (!isNativeApp()) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return { ok: true, path: name };
+  }
+  try {
+    const data = await blobToBase64(blob);
+    const result = await Guard.saveSound({ name, type, data });
+    return result && typeof result === "object" ? result : { ok: false, message: "Speichern hat nicht geklappt." };
+  } catch {
+    return { ok: false, message: "Speichern hat nicht geklappt." };
   }
 }
 

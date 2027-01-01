@@ -211,6 +211,46 @@ export function sharedName(text: string, fileName: string): string {
   return soundName(line || fileName || "Geteilt");
 }
 
+/** File types the sound area knows, with the extension the file gets on the phone. */
+const TYPE_EXT: Record<string, string> = {
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/aac": "aac",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/ogg": "ogg",
+  "audio/webm": "webm",
+  "audio/flac": "flac",
+  "audio/3gpp": "3gp",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+  "video/3gpp": "3gp",
+};
+
+/** The type of a sound; takes the file name when the file carries no type. */
+export function soundType(type: string, fileName: string): string {
+  const clean = (type || "").split(";")[0].trim().toLowerCase();
+  if (clean && clean !== "application/octet-stream") return clean;
+  const ext = fileName.toLowerCase().match(/\.([a-z0-9]{1,5})$/)?.[1] ?? "";
+  for (const [mime, known] of Object.entries(TYPE_EXT)) {
+    if (known === ext) return mime;
+  }
+  return clean;
+}
+
+/** The file name a sound gets when it is saved as a file on the phone. */
+export function soundFileName(name: string, type: string): string {
+  const clean = name.trim().replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+  const base = (clean.replace(/\.[a-z0-9]{2,5}$/i, "").trim() || "Sound").slice(0, 60).trim();
+  const mime = (type || "").split(";")[0].trim().toLowerCase();
+  const ext = TYPE_EXT[mime] ?? "mp3";
+  return `${base || "Sound"}.${ext}`;
+}
+
 /** The first TikTok link inside shared text, or "" when there is none. */
 export function tiktokLink(text: string): string {
   const links = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];

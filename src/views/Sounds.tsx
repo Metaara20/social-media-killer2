@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { DangerAction } from "../components/Safety";
 import { CollectionsCard } from "./SoundCollections";
-import { downloadTikTokSound, isNativeApp, sharedFileUrl, takeSharedMedia } from "../lib/guard";
+import { downloadTikTokSound, isNativeApp, saveSoundToPhone, sharedFileUrl, takeSharedMedia } from "../lib/guard";
 import {
   MIN_CLIP_SECONDS,
   analyzeClip,
@@ -15,7 +15,9 @@ import {
   removeSound,
   round10,
   sharedName,
+  soundFileName,
   soundName,
+  soundType,
   tiktokLink,
   type StoredCollection,
   type StoredSound,
@@ -47,6 +49,7 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
   /** What the share side says right now, e.g. while a TikTok sound loads. */
   const [note, setNote] = useState("");
   const [cutting, setCutting] = useState("");
+  const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef("");
@@ -345,7 +348,8 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
       const response = await fetch(sharedFileUrl(path));
       if (!response.ok) throw new Error("read");
       const blob = await response.blob();
-      const file = new File([blob], fileName || "geteilt", { type: blob.type || "application/octet-stream" });
+      const type = soundType(blob.type, fileName);
+      const file = new File([blob], fileName || "geteilt", { type: type || "application/octet-stream" });
       let duration = 0;
       let end = 0;
       try {
@@ -420,6 +424,23 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
       window.removeEventListener("focus", onVisible);
     };
   }, []);
+
+  /** Saves a sound as a file on the phone, e.g. to use it in another app. */
+  const saveToPhone = async (sound: StoredSound) => {
+    if (saving) return;
+    setSaving(sound.id);
+    setError("");
+    setNote("");
+    const type = soundType(sound.blob.type, sound.name);
+    const name = soundFileName(sound.name, type);
+    const done = await saveSoundToPhone(name, type, sound.blob);
+    setSaving("");
+    if (done.ok) {
+      setNote(isNativeApp() ? `„${name}“ ist jetzt im Ordner „Download/Social Media Killer“.` : `„${name}“ wurde heruntergeladen.`);
+    } else {
+      setError(done.message || "Speichern hat nicht geklappt.");
+    }
+  };
 
   const cutSilence = async (sound: StoredSound) => {
     if (cutting) return;
@@ -584,6 +605,14 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
                         >
                           Ganzen Clip nehmen
                         </button>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          disabled={saving === sound.id}
+                          onClick={() => void saveToPhone(sound)}
+                        >
+                          {saving === sound.id ? "Wird gespeichert …" : "⬇ Herunterladen"}
+                        </button>
                       </div>
 
                       <DangerAction
@@ -617,6 +646,10 @@ export function SoundsView({ onBack }: { onBack: () => void }) {
           Teilst du ein Video oder einen TikTok-Link an die App, wird der Sound daraus auf dem Handy gespeichert. Bei einem
           TikTok-Link nimmt die App die Version ohne TikTok-Zeichen und behält nur den Ton. Dafür geht der Link an den
           Dienst tikwm.com. Danach geht der Sound auch ohne Internet.
+        </p>
+        <p className="tiny">
+          Mit „Herunterladen“ kommt ein Sound als Datei in den Ordner „Download“ auf dem Handy. Dort kannst du ihn auch
+          in anderen Apps nutzen.
         </p>
         <p className="tiny">
           Beim Abspielen kannst du auch über den Sperrbildschirm und Bluetooth-Kopfhörer pausieren und weiterblättern.
