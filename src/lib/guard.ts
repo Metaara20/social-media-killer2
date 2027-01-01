@@ -274,9 +274,12 @@ export function gmailClientId(): string {
   return gmailWebClientId();
 }
 
-/** True only when the build carries a Google web client ID. */
+/**
+ * True in the Android app (Google recognises it by package name and SHA-1)
+ * or when the build carries a Google web client ID.
+ */
 export function gmailConfigured(): boolean {
-  return gmailWebClientId().length > 0;
+  return isNativeApp() || gmailWebClientId().length > 0;
 }
 
 /** The mail way appears only with a client ID in the build and a linked account. */
@@ -333,14 +336,13 @@ export async function gmailStatus(): Promise<GmailStatus> {
 }
 
 /**
- * Google's account picker (Credential Manager), then the Gmail scope. Null
- * when no client ID exists or the app runs in a browser.
+ * Google's own account picker and consent screen for the Gmail scope. Null
+ * when the app runs in a browser.
  */
 export async function gmailSignIn(): Promise<GmailStatus | null> {
-  const clientId = gmailClientId();
-  if (!isNativeApp() || clientId.length === 0) return null;
+  if (!isNativeApp()) return null;
   try {
-    return readGmail(await Guard.gmailSignIn({ clientId }));
+    return readGmail(await Guard.gmailSignIn({ clientId: gmailClientId() }));
   } catch (error) {
     throw error instanceof Error ? error : new Error("Google-Anmeldung abgebrochen.");
   }
@@ -363,7 +365,6 @@ export function gmailError(error: unknown): string {
   if (/10:|developer error/i.test(text)) return "10: Developer error – SHA-1 oder Paketname passt nicht zum Android-Client.";
   if (/12500/.test(text)) return "12500: Google-Anmeldung nicht möglich. Konto und Play-Dienste prüfen.";
   if (/403|access not configured/i.test(text)) return "403 access not configured – Gmail API aktivieren und Testnutzer prüfen.";
-  if (/client|eingerichtet/i.test(text)) return "Es fehlt die Web-Client-ID im Build.";
   if (/zustimmung|consent/i.test(text)) return "Der Gmail-Zugriff wurde nicht erlaubt.";
   return "Die Google-Anmeldung hat nicht geklappt. Versuche es noch einmal.";
 }

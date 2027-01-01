@@ -178,8 +178,8 @@ export function GuardDebugCard() {
             <b>{data.mailCount} Mails · {data.mailFilter}</b>
           </div>
           <div className="debug-row">
-            <span>Google-Client-ID im Build</span>
-            <b className={data.gmailConfigured ? undefined : "neg"}>{data.gmailConfigured ? "ja (Web)" : "nein"}</b>
+            <span>Google-Anmeldung verfügbar</span>
+            <b className={data.gmailConfigured ? undefined : "neg"}>{data.gmailConfigured ? "ja" : "nein"}</b>
           </div>
         </div>
 

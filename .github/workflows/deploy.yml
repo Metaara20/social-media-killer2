@@ -22,8 +22,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - run: bun install --frozen-lockfile
-      - run: bun run build
+      - name: Install and build the web app
+        env:
+          VITE_GMAIL_WEB_CLIENT_ID: ${{ vars.VITE_GMAIL_WEB_CLIENT_ID }}
+        run: |
+          bun install --frozen-lockfile
+          bun run build
 
       # Serve the APK from the same origin as the app: one plain https link,
       # no GitHub release page, no artifact archive in between.

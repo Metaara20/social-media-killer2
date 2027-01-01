@@ -24,8 +24,8 @@ import javax.crypto.spec.GCMParameterSpec;
  * Keystore. Only cipher text reaches the app's store. No token and no mail
  * text is ever logged.
  *
- * The account itself comes from Credential Manager in `GuardPlugin`. This
- * class only keeps the result and renews the token when it is old.
+ * The sign-in runs through the Google Identity Authorization API in
+ * `GuardPlugin`. This class only keeps the result and renews the token.
  */
 final class GmailAuth {
 
@@ -48,7 +48,7 @@ final class GmailAuth {
         return context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
     }
 
-    /** The client ID from the build. Empty means: feature off. */
+    /** An old Web client ID from earlier builds. The sign-in no longer needs one. */
     static String clientId(Context context) {
         return store(context).getString(KEY_CLIENT, "").trim();
     }
@@ -59,9 +59,12 @@ final class GmailAuth {
         store(context).edit().putString(KEY_CLIENT, clean).apply();
     }
 
-    /** True only when a client ID exists. Without it nothing happens at all. */
+    /**
+     * True on Android: Google recognises the app by package name and signing
+     * SHA-1 (Android OAuth client). No client ID is needed in the build.
+     */
     static boolean configured(Context context) {
-        return !clientId(context).isEmpty();
+        return true;
     }
 
     /** True when an account is stored and a token can be renewed. */
@@ -147,7 +150,7 @@ final class GmailAuth {
             return "403 access not configured: Gmail API aktivieren und Testnutzer prüfen.";
         }
         if (lower.contains("invalid_client") || lower.contains("deleted_client")) {
-            return "Google-Client-ID passt nicht zum Build (Web-Client-ID prüfen).";
+            return "Google kennt die App nicht: Android-Client mit Paketname und SHA-1 prüfen.";
         }
         return "Google meldet einen Fehler. Bitte neu verbinden.";
     }
@@ -158,11 +161,8 @@ final class GmailAuth {
      */
     static JSArray diagnose(Context context) {
         JSArray steps = new JSArray();
-        String client = clientId(context);
-        steps.put(step("clientId", "Web-Client-ID im Build", !client.isEmpty(),
-                client.isEmpty()
-                        ? "Fehlt: Repository-Variable VITE_GMAIL_WEB_CLIENT_ID setzen und neu bauen."
-                        : "Vorhanden (Web-Client-ID)."));
+        steps.put(step("app", "Android-App bei Google", true,
+                "Die App wird über Paketname und SHA-1 erkannt."));
 
         String email = email(context);
         steps.put(step("account", "Google-Konto gewählt", !email.isEmpty(),
@@ -170,9 +170,7 @@ final class GmailAuth {
 
         String token = null;
         String tokenDetail = "";
-        if (client.isEmpty()) {
-            tokenDetail = "Ohne Web-Client-ID nicht möglich.";
-        } else if (email.isEmpty()) {
+        if (email.isEmpty()) {
             tokenDetail = "Ohne Konto nicht möglich.";
         } else {
             token = cachedToken(context);

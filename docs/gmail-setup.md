@@ -1,13 +1,12 @@
 # Gmail-Aufräumen einrichten
 
 Diese Anleitung verbindet die App mit deinem Gmail-Konto. Ohne diese Schritte
-bleibt die Karte „E-Mails aufräumen“ versteckt. Du brauchst etwa 25 Minuten.
+bleibt die Karte „E-Mails aufräumen“ versteckt. Du brauchst etwa 15 Minuten und
+ein Google-Konto.
 
-Du legst **zwei** OAuth-Clients an:
-
-- **Webanwendung** – ihre Client-ID kommt in den Build
-  (`VITE_GMAIL_WEB_CLIENT_ID`). Der Kontowähler der App zeigt auf diese ID.
-- **Android** – Google prüft Paketname und SHA-1 des Signaturschlüssels.
+Du legst **einen** OAuth-Client an: **Android**. Google erkennt die App am
+Paketnamen und an der SHA-1 des Signaturschlüssels. Eine Client-ID in der App
+oder im Build ist nicht nötig.
 
 ## 1. Projekt und Gmail API
 
@@ -29,67 +28,33 @@ Du legst **zwei** OAuth-Clients an:
    `https://www.googleapis.com/auth/gmail.modify`
    Er erlaubt Lesen, Archivieren und Löschen in den Papierkorb.
 
-## 3. Zwei OAuth-Clients
+## 3. Android-Client
 
 Öffne „APIs & Dienste“ → „Anmeldedaten“ → „Anmeldedaten erstellen“ →
-„OAuth-Client-ID“.
+„OAuth-Client-ID“ → „Android“.
 
-**a) Webanwendung**
+- Name: zum Beispiel „SMK Android“
+- Paketname: `app.socialmediakiller`
+- SHA-1-Fingerabdruck: der SHA-1 des Signaturschlüssels
+  `android/keystore/social-media-killer.p12`. Diesen Schlüssel benutzt der
+  CI-Build (und auch ein lokaler Debug-Build), nicht den alten
+  Debug-Schlüssel `~/.android/debug.keystore`.
 
-1. Anwendungstyp: „Webanwendung“. Name zum Beispiel „SMK Web“.
-2. Keine Weiterleitungs-URL nötig.
-3. Kopiere die Client-ID (endet auf `.apps.googleusercontent.com`). Das ist
-   keine geheime ID; sie kommt in die Repository-Variable:
+Aktueller SHA-1: `C6:11:BC:EB:FC:F1:D3:52:FA:D7:B3:D0:84:C1:44:AD:E1:29:12:A6`
 
-   **GitHub → Settings → Secrets and variables → Actions → Variables** →
-   „New repository variable“:
+Ohne Rechner: Jeder Lauf des Workflows „Build Android APK“ schreibt den SHA-1
+in die **Run summary** (Schritt „Check the signing key and print the SHA-1“).
 
-   - Name: `VITE_GMAIL_WEB_CLIENT_ID`
-   - Wert: die Web-Client-ID
+Speichere den Android-Client. Die angezeigte Client-ID brauchst du nirgends
+einzutragen.
 
-**b) Android**
-
-1. Anwendungstyp: „Android“. Name zum Beispiel „SMK Android“.
-2. Paketname: `app.socialmediakiller`
-3. SHA-1-Fingerabdruck: der SHA-1 des Signaturschlüssels
-   `android/keystore/social-media-killer.p12`. Diesen Schlüssel benutzt der
-   CI-Build (und auch ein lokaler Debug-Build), nicht den alten
-   Debug-Schlüssel `~/.android/debug.keystore`.
-
-   Auf deinem Rechner:
-
-   ```bash
-   PASS=$(sed -n 's/^storePassword=//p' android/keystore/keystore.properties | tr -d '\r')
-   ALIAS=$(sed -n 's/^keyAlias=//p' android/keystore/keystore.properties | tr -d '\r')
-   keytool -list -v -keystore android/keystore/social-media-killer.p12 -storetype PKCS12 \
-     -storepass "$PASS" -alias "$ALIAS" | grep SHA1
-   ```
-
-   Ohne Rechner: Jeder Lauf des Workflows „Build Android APK“ schreibt den
-   SHA-1 in die **Run summary** (Schritt „Check the signing key and print the
-   SHA-1“). Dort kopieren.
-
-4. Speichere den Android-Client. Eine Client-ID aus diesem Eintrag brauchst du
-   nicht in die App zu schreiben.
-
-## 4. Lokal bauen (optional)
-
-Für einen eigenen Build ohne CI lege `.env.local` an (nicht committen):
-
-```
-VITE_GMAIL_WEB_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
-```
-
-Der alte Name `VITE_GMAIL_CLIENT_ID` wird noch gelesen, falls er schon
-gesetzt ist. Der neue Name hat Vorrang.
-
-## 5. In der App verbinden
+## 4. In der App verbinden
 
 1. Öffne „Einstellungen“ → „Konto & Geräte“ → „Google“.
 2. Tippe auf „Google verbinden“, wähle dein Konto und erlaube den
    Gmail-Zugriff.
-3. Tippe auf „Google-Verbindung prüfen“. Die Prüfung zeigt fünf Schritte:
-   Web-Client-ID im Build, Konto gewählt, Zustimmung erteilt, Token erhalten
+3. Tippe auf „Google-Verbindung prüfen“. Die Prüfung zeigt vier Schritte:
+   Android-App bei Google, Konto gewählt, Zustimmung erteilt, Token erhalten
    und den Aufruf des Gmail-Profils (`GET users/me/profile`). Jeder Schritt
    hat ein grünes oder rotes Zeichen und einen kurzen Grund.
 4. Erst wenn alles grün ist, erscheint „E-Mails aufräumen“ am Tor und unter
@@ -117,10 +82,6 @@ Was die App dann macht:
 
 Hinweise:
 
-- Ohne Web-Client-ID passiert nichts: Die Karte wird nicht angezeigt, es gibt
-  keine Anfrage an Google. Der Workflow baut trotzdem weiter, außer du
-  startest ihn mit `requireGmail` (oder setzt die Repository-Variable
-  `REQUIRE_GMAIL=true`).
 - Im Testmodus läuft das Zugriffstoken nach 7 Tagen ab. Dann meldest du dich
   in den Einstellungen neu an. Das ist normal und kein Fehler.
 - „Löschen“ verschiebt eine Mail in den Papierkorb. Endgültig löschen kann

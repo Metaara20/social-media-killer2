@@ -2131,6 +2131,11 @@ public class GuardService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(50));
         borrowParams.topMargin = dp(10);
         content.addView(borrowButton, borrowParams);
+
+        // The Notion tasks are one tap away on the lock screen itself.
+        if (prefs.getBoolean("planWay", true)) {
+            addPlanButton(content, group);
+        }
         }
 
         addAlternatives(content, group, reason);

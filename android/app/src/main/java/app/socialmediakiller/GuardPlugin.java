@@ -16,14 +16,9 @@ import android.os.Process;
 import android.provider.Settings;
 
 import androidx.activity.result.ActivityResult;
-import androidx.credentials.Credential;
-import androidx.credentials.CredentialManager;
-import androidx.credentials.CredentialManagerCallback;
-import androidx.credentials.CustomCredential;
-import androidx.credentials.GetCredentialRequest;
-import androidx.credentials.GetCredentialResponse;
-import androidx.credentials.exceptions.GetCredentialException;
-import androidx.core.content.ContextCompat;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -32,15 +27,12 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import android.accounts.Account;
 import android.app.PendingIntent;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.Scope;
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 
 import org.json.JSONObject;
 
@@ -57,11 +49,17 @@ import java.util.TreeMap;
 public class GuardPlugin extends Plugin {
 
     /** The sign-in call that waits for Google's consent screen. */
-    private PluginCall pendingConsentCall = null;
-    private String pendingEmail = "";
-    private boolean consentPending = false;
+    private PluginCall authorizationCall = null;
+    private ActivityResultLauncher<IntentSenderRequest> authorizationLauncher = null;
     /** The Gmail scope without the legacy "oauth2:" prefix. */
     private static final String GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
+
+    @Override
+    public void load() {
+        authorizationLauncher = bridge.registerForActivityResult(
+                new ActivityResultContracts.StartIntentSenderForResult(),
+                result -> onAuthorizationIntentResult(result));
+    }
 
     private boolean hasUsageAccess() {
         try {
@@ -333,84 +331,21 @@ public class GuardPlugin extends Plugin {
     }
 
     /**
-     * Sign in with Google through Credential Manager. The account picker is
-     * Google's own; the app sees the address and a token, never a password.
+     * Asks Google for the gmail.modify scope. The app identifies itself with
+     * its package name and signing SHA-1 (Android OAuth client), so no client
+     * ID has to be built in. Google shows its own account picker and consent
+     * screen; the app sees an address and a token, never a password.
      */
     @PluginMethod
     public void gmailSignIn(PluginCall call) {
-        String clientId = call.getString("clientId", "");
-        if (clientId == null || clientId.trim().isEmpty()) {
-            clientId = GmailAuth.clientId(getContext());
-        }
-        if (clientId == null || clientId.trim().isEmpty()) {
-            call.reject("Keine Google-Client-ID eingerichtet.");
-            return;
-        }
-        GmailAuth.setClientId(getContext(), clientId);
         if (getActivity() == null) {
             call.reject("Die Anmeldung braucht die geöffnete App.");
             return;
         }
-
-        GetGoogleIdOption option = new GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(false)
-                .setServerClientId(clientId.trim())
-                .setAutoSelectEnabled(false)
-                .build();
-        GetCredentialRequest request = new GetCredentialRequest.Builder()
-                .addCredentialOption(option)
-                .build();
-
-        try {
-            CredentialManager manager = CredentialManager.create(getContext());
-            manager.getCredentialAsync(
-                    getActivity(),
-                    request,
-                    null,
-                    ContextCompat.getMainExecutor(getContext()),
-                    new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
-                        @Override
-                        public void onResult(GetCredentialResponse result) {
-                            Credential credential = result.getCredential();
-                            if (!(credential instanceof CustomCredential)) {
-                                call.reject("Google hat kein passendes Konto geliefert.");
-                                return;
-                            }
-                            CustomCredential custom = (CustomCredential) credential;
-                            if (!GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-                                    .equals(custom.getType())) {
-                                call.reject("Google hat kein passendes Konto geliefert.");
-                                return;
-                            }
-                            try {
-                                GoogleIdTokenCredential google =
-                                        GoogleIdTokenCredential.createFrom(custom.getData());
-                                requestAuthorization(call, google.getId(), false);
-                            } catch (Exception error) {
-                                call.reject("Google-Konto konnte nicht gelesen werden.");
-                            }
-                        }
-
-                        @Override
-                        public void onError(GetCredentialException error) {
-                            call.reject(GmailAuth.reason(error));
-                        }
-                    });
-        } catch (Exception error) {
-            call.reject("Google-Anmeldung ist auf diesem Gerät nicht verfügbar.");
-        }
+        requestAuthorization(call);
     }
 
-    /**
-     * Asks the Google Identity Authorization API for the gmail.modify scope.
-     * On the first run Google returns a consent resolution as a PendingIntent.
-     * We send it and wait for the app to come back (see handleOnResume).
-     */
-    private void requestAuthorization(final PluginCall call, final String email, final boolean afterConsent) {
-        if (email == null || email.trim().isEmpty()) {
-            call.reject("Kein Google-Konto gewählt.");
-            return;
-        }
+    private void requestAuthorization(final PluginCall call) {
         android.app.Activity activity = getActivity();
         if (activity == null) {
             call.reject("Die Anmeldung braucht die geöffnete App.");
@@ -418,60 +353,74 @@ public class GuardPlugin extends Plugin {
         }
         AuthorizationRequest request = AuthorizationRequest.builder()
                 .setRequestedScopes(java.util.Collections.singletonList(new Scope(GMAIL_SCOPE)))
-                .setAccount(new Account(email.trim(), "com.google"))
                 .build();
         Identity.getAuthorizationClient(activity)
                 .authorize(request)
-                .addOnSuccessListener(result -> onAuthorizationResult(call, email.trim(), afterConsent, result))
+                .addOnSuccessListener(result -> onAuthorizationResult(call, result))
                 .addOnFailureListener(error -> rejectOnUi(call, GmailAuth.reason(error)));
     }
 
-    private void onAuthorizationResult(final PluginCall call, final String email,
-                                       final boolean afterConsent, final AuthorizationResult result) {
+    private void onAuthorizationResult(final PluginCall call, final AuthorizationResult result) {
         if (result.hasResolution()) {
-            if (afterConsent) {
-                rejectOnUi(call, "Zugriff auf Gmail wurde nicht erlaubt.");
-                return;
-            }
             PendingIntent pending = result.getPendingIntent();
-            if (pending == null) {
+            if (pending == null || authorizationLauncher == null) {
                 rejectOnUi(call, "Google braucht eine Zustimmung, konnte sie aber nicht öffnen.");
                 return;
             }
-            pendingEmail = email;
-            pendingConsentCall = call;
-            consentPending = true;
-            try {
-                pending.send();
-            } catch (Exception error) {
-                pendingConsentCall = null;
-                consentPending = false;
-                rejectOnUi(call, GmailAuth.reason(error));
-            }
+            authorizationCall = call;
+            authorizationLauncher.launch(
+                    new IntentSenderRequest.Builder(pending.getIntentSender()).build());
             return;
         }
-        String token = result.getAccessToken();
-        if (token == null || token.isEmpty()) {
-            rejectOnUi(call, "Google hat kein Zugriffstoken geliefert.");
-            return;
-        }
-        GmailAuth.save(getContext(), email, token);
-        GuardService.markDirty();
-        resolveOnUi(call, GmailAuth.status(getContext()));
+        finishAuthorization(call, result);
     }
 
-    /** Back from Google's consent screen: ask for the token again. */
-    @Override
-    protected void handleOnResume() {
-        super.handleOnResume();
-        if (!consentPending) return;
-        consentPending = false;
-        final PluginCall call = pendingConsentCall;
-        final String email = pendingEmail;
-        pendingConsentCall = null;
-        pendingEmail = "";
+    /** Back from Google's account picker and consent screen. */
+    private void onAuthorizationIntentResult(ActivityResult result) {
+        final PluginCall call = authorizationCall;
+        authorizationCall = null;
         if (call == null) return;
-        requestAuthorization(call, email, true);
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            rejectOnUi(call, "Die Anmeldung braucht die geöffnete App.");
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            rejectOnUi(call, "Google-Anmeldung abgebrochen.");
+            return;
+        }
+        try {
+            AuthorizationResult answer = Identity.getAuthorizationClient(activity)
+                    .getAuthorizationResultFromIntent(result.getData());
+            finishAuthorization(call, answer);
+        } catch (Exception error) {
+            rejectOnUi(call, "Google hat die Zustimmung nicht geliefert.");
+        }
+    }
+
+    /** Stores the token together with the address of the chosen account. */
+    private void finishAuthorization(final PluginCall call, final AuthorizationResult result) {
+        final String token = result == null ? null : result.getAccessToken();
+        if (token == null || token.isEmpty()) {
+            rejectOnUi(call, "Google hat kein Zugriffstoken geliefert. Bitte Zugriff erlauben.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String address = GmailClient.profile(token);
+                if (address == null || address.trim().isEmpty()) {
+                    rejectOnUi(call, "Google hat kein Konto genannt. Bitte noch einmal verbinden.");
+                    return;
+                }
+                GmailAuth.save(getContext(), address.trim(), token);
+                GuardService.markDirty();
+                resolveOnUi(call, GmailAuth.status(getContext()));
+            } catch (GmailClient.Error error) {
+                rejectOnUi(call, error.getMessage());
+            } catch (Exception error) {
+                rejectOnUi(call, "Google-Konto konnte nicht gelesen werden.");
+            }
+        }, "gmail-account").start();
     }
 
     /**

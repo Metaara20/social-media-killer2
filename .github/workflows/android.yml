@@ -36,7 +36,7 @@ jobs:
               echo "::error::Gmail is required for this build, but the repository variable VITE_GMAIL_WEB_CLIENT_ID is empty. Set it in GitHub → Settings → Secrets and variables → Actions → Variables."
               exit 1
             fi
-            echo "No VITE_GMAIL_WEB_CLIENT_ID variable: building without the mail way."
+            echo "No VITE_GMAIL_WEB_CLIENT_ID variable: not needed, the Android app signs in without it."
           else
             echo "Gmail web client ID is set."
           fi
@@ -87,7 +87,7 @@ jobs:
             echo "- Package name: \`app.socialmediakiller\`"
             echo "- SHA-1 (signing key social-media-killer.p12): \`$SHA1\`"
             echo ""
-            echo "Create an Android OAuth client with these two values, and a Web application client for the repository variable \`VITE_GMAIL_WEB_CLIENT_ID\`."
+            echo "Create an Android OAuth client with these two values. No Web client and no repository variable are needed."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The pure account, streak, mail credit and plan credit rules, checked on every push.
