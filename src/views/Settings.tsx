@@ -41,6 +41,7 @@ import {
   gmailSignIn,
   gmailSignOut,
   gmailStatus,
+  guardDebug,
   guardStatus,
   hasCustomLockImage,
   hasReasonImage,
@@ -264,6 +265,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
   const [planDate, setPlanDate] = useState(() => state.settings.notionPlanDateProp);
   const [planBusy, setPlanBusy] = useState(false);
   const [planNote, setPlanNote] = useState("");
+  const [guardPlan, setGuardPlan] = useState("");
   const { settings } = state;
   const native = isNativeApp();
   const apkUrl = native ? APK_FALLBACK : new URL("social-media-killer.apk", document.baseURI).href;
@@ -381,7 +383,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
           const diag = result.cache?.diag ? ` ${result.cache.diag}` : "";
           setPlanNote(`${open} offene Aufgaben geladen (${all.length} Einträge, gelesen als ${kind}).${diag}`);
           // The guard list for "Zeit zurückholen" must follow right away.
-          void syncPlanToGuard(settings);
+          void syncPlanToGuard(settings).then(readGuardPlan);
         } else {
           setPlanNote(result.error ?? "Keine Verbindung.");
         }
@@ -393,6 +395,21 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
     clearPlanCache();
     setPlanNote("Lokaler Plan-Cache gelöscht.");
   };
+
+  // What the background guard holds for "Zeit zurückholen" (diagnosis line).
+  const readGuardPlan = () => {
+    void guardDebug().then((dbg) => {
+      if (!dbg) return;
+      setGuardPlan(
+        `${dbg.planTasks} Aufgaben, Token ${dbg.planHasToken ? "da" : "fehlt"}, Dienst ${dbg.running ? "läuft" : "aus"}`,
+      );
+    });
+  };
+
+  useEffect(() => {
+    readGuardPlan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const runGoogleDiagnose = () => {
     setGoogleDiagBusy(true);
@@ -1701,6 +1718,7 @@ export function SettingsView({ onInstall }: { onInstall?: () => void }) {
                   const diag = readPlanCache()?.diag;
                   return diag ? <p className="tiny">Gelesen: {diag}</p> : null;
                 })()}
+                {guardPlan && <p className="tiny">Hintergrund-Dienst: {guardPlan}</p>}
 
                 <Toggle
                   label="Aufgabe aus Notion unter „Zeit zurückholen“ anbieten"

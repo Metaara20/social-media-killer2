@@ -91,6 +91,10 @@ export interface GuardDebug {
   mailCount: number;
   /** Which mails the card offers. */
   mailFilter: MailFilter;
+  /** How many open Daily Plan tasks the guard holds for "Zeit zurückholen". */
+  planTasks: number;
+  /** Is a Notion token stored in the guard. */
+  planHasToken: boolean;
 }
 
 /** One app on one day, straight from the guard's statistics. */
@@ -721,6 +725,8 @@ export async function guardDebug(): Promise<GuardDebug | null> {
       mailCount: num(raw.mailCount ?? 5),
       mailFilter:
         raw.mailFilter === "promotions" || raw.mailFilter === "old30" ? raw.mailFilter : "inbox",
+      planTasks: num(raw.planTasks),
+      planHasToken: raw.planHasToken === true,
     };
   } catch {
     return null;

@@ -639,6 +639,15 @@ public class GuardService extends Service {
         result.put("gmailEmail", GmailAuth.email(context));
         result.put("mailCount", Math.max(3, Math.min(10, store.getInt("mailCount", 5))));
         result.put("mailFilter", store.getString("mailFilter", "inbox"));
+        // Daily Plan: how many open tasks the guard holds and whether a token is there.
+        int planCount = 0;
+        try {
+            planCount = new JSONArray(store.getString("planTasks", "[]")).length();
+        } catch (Exception ignored) {
+            planCount = 0;
+        }
+        result.put("planTasks", planCount);
+        result.put("planHasToken", !store.getString("notionToken", "").trim().isEmpty());
 
         // The pause stage the next pause uses, and the window right now.
         result.put("breathStage", breathPlan(store, "breath")[0]);
